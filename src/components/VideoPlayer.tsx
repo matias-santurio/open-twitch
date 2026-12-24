@@ -255,6 +255,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const applyFullscreen = useCallback(async (next: boolean) => {
     setIsFullscreen(next);
+    const androidBridge =
+      typeof window !== 'undefined'
+        ? (
+            window as Window & {
+              OpenTwitchAndroid?: { setFullscreen?: (enabled: boolean) => void };
+            }
+          ).OpenTwitchAndroid
+        : undefined;
+
+    if (androidBridge?.setFullscreen) {
+      androidBridge.setFullscreen(next);
+    }
+
     const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
     if (isTauri) {
       await api.setFullscreen(next).catch(() => {});
@@ -267,10 +280,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
     }
 
-    // Best-effort landscape orientation lock on mobile touch devices
+    // Best-effort landscape orientation lock on mobile touch devices without native bridge
     const isTouchOnly =
       typeof window !== 'undefined' && window.matchMedia?.('(hover: none)').matches;
-    if (isTouchOnly && typeof screen !== 'undefined' && screen.orientation) {
+    if (!androidBridge?.setFullscreen && isTouchOnly && typeof screen !== 'undefined' && screen.orientation) {
       const orient = screen.orientation as ScreenOrientation & {
         lock?: (o: string) => Promise<void>;
         unlock?: () => void;
@@ -300,8 +313,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     document.addEventListener('fullscreenchange', onFsChange);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
-      if (isFullscreenRef.current && '__TAURI_INTERNALS__' in window) {
-        api.setFullscreen(false).catch(() => {});
+      if (isFullscreenRef.current) {
+        const androidBridge = (
+          window as Window & {
+            OpenTwitchAndroid?: { setFullscreen?: (enabled: boolean) => void };
+          }
+        ).OpenTwitchAndroid;
+        androidBridge?.setFullscreen?.(false);
+        if ('__TAURI_INTERNALS__' in window) {
+          api.setFullscreen(false).catch(() => {});
+        }
       }
     };
   }, []);

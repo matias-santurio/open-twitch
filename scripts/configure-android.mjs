@@ -83,3 +83,105 @@ if (fs.existsSync(themesPath)) {
     console.log(`[configure-android] Updated dark system bars in ${themesPath}`);
   }
 }
+
+// 4. Patch MainActivity.kt to expose OpenTwitchAndroid.setFullscreen(boolean) for true Android
+//    immersive fullscreen (hides bottom navigation buttons + status bar, keeps screen on,
+//    and rotates to sensor landscape).
+function findFileRecursive(dir, filename) {
+  if (!fs.existsSync(dir)) return null;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const found = findFileRecursive(full, filename);
+      if (found) return found;
+    } else if (entry.name === filename) {
+      return full;
+    }
+  }
+  return null;
+}
+
+const mainActivityPath = findFileRecursive(
+  path.join(androidMainDir, 'java'),
+  'MainActivity.kt',
+);
+
+if (!mainActivityPath) {
+  console.error('[configure-android] Could not locate MainActivity.kt under java/');
+  process.exit(1);
+}
+
+const existingActivity = fs.readFileSync(mainActivityPath, 'utf8');
+const pkgMatch = existingActivity.match(/^package\s+[^\r\n]+/m);
+const packageDecl = pkgMatch ? pkgMatch[0] : 'package org.opentwitch.client';
+
+const mainActivityKt = `${packageDecl}
+
+import android.content.pm.ActivityInfo
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+
+class MainActivity : TauriActivity() {
+  private var isImmersive = false
+
+  private inner class AndroidFullscreenBridge {
+    @JavascriptInterface
+    fun setFullscreen(enabled: Boolean) {
+      runOnUiThread {
+        applyImmersiveFullscreen(enabled)
+      }
+    }
+  }
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      window.attributes.layoutInDisplayCutoutMode =
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    }
+  }
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    webView.addJavascriptInterface(AndroidFullscreenBridge(), "OpenTwitchAndroid")
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus && isImmersive) {
+      val controller = WindowCompat.getInsetsController(window, window.decorView)
+      controller.systemBarsBehavior =
+        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+  }
+
+  private fun applyImmersiveFullscreen(enabled: Boolean) {
+    isImmersive = enabled
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    controller.systemBarsBehavior =
+      WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+
+    if (enabled) {
+      WindowCompat.setDecorFitsSystemWindows(window, false)
+      controller.hide(WindowInsetsCompat.Type.systemBars())
+      window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    } else {
+      controller.show(WindowInsetsCompat.Type.systemBars())
+      WindowCompat.setDecorFitsSystemWindows(window, true)
+      window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+  }
+}
+`;
+
+fs.writeFileSync(mainActivityPath, mainActivityKt, 'utf8');
+console.log(`[configure-android] Wrote immersive fullscreen MainActivity.kt at ${mainActivityPath}`);
