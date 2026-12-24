@@ -46,6 +46,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const hudTimerRef = useRef<number | null>(null);
+  const controlsTimerRef = useRef<number | null>(null);
   const restoredPositionRef = useRef<boolean>(false);
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -59,8 +60,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showStats, setShowStats] = useState(false);
+  const [controlsPinned, setControlsPinned] = useState(false);
   const [volumeHud, setVolumeHud] = useState<string | null>(null);
   const [stats, setStats] = useState({ resolution: '-', bitrateKbps: 0, latencySec: 0, dropped: 0 });
+
+  const flashControls = useCallback(() => {
+    setControlsPinned(true);
+    if (controlsTimerRef.current) window.clearTimeout(controlsTimerRef.current);
+    controlsTimerRef.current = window.setTimeout(() => setControlsPinned(false), 3500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+      if (controlsTimerRef.current) window.clearTimeout(controlsTimerRef.current);
+    };
+  }, []);
 
   const flashVolumeHud = useCallback((vol: number, muted: boolean) => {
     setVolumeHud(muted ? 'Muted' : `${Math.round(vol * 100)}%`);
@@ -325,18 +340,29 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [compact, togglePlay, toggleMute]);
 
+  const handleVideoClick = useCallback(() => {
+    const isTouchOnly =
+      typeof window !== 'undefined' && window.matchMedia?.('(hover: none)').matches;
+    if (isTouchOnly && !controlsPinned) {
+      flashControls();
+      return;
+    }
+    togglePlay();
+  }, [controlsPinned, flashControls, togglePlay]);
+
   return (
     <div
       ref={stageRef}
-      className={`player-stage ${!isPlaying || loading ? 'controls-visible' : ''}`}
+      className={`player-stage ${!isPlaying || loading || controlsPinned ? 'controls-visible' : ''}`}
       onWheel={handleWheel}
+      onTouchStart={flashControls}
       style={compact ? { height: '100%', minHeight: 0, maxHeight: 'none', aspectRatio: 'auto' } : undefined}
     >
       <video
         ref={videoRef}
         className="player-video"
         playsInline
-        onClick={togglePlay}
+        onClick={handleVideoClick}
         onDoubleClick={toggleFullscreen}
       />
 

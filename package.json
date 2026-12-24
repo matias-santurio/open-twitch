@@ -9,7 +9,9 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "android:init": "tauri android init --ci && node scripts/configure-android.mjs",
+    "android:build": "node scripts/configure-android.mjs && tauri android build --apk --target aarch64"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

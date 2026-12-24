@@ -69,12 +69,148 @@ jobs:
           releaseBody: |
             ## OpenTwitch Release
 
-            100% open-source, privacy-first Twitch desktop client built cleanly via GitHub Actions directly from source.
+            100% open-source, privacy-first Twitch client built cleanly via GitHub Actions directly from source.
 
             ### Downloads
             - **Windows:** Download the `*-setup.exe` (NSIS) or `.msi` installer. *(Unsigned indie binary: click **More info -> Run anyway** on Windows SmartScreen if prompted.)*
             - **macOS:** Download the `aarch64.dmg` (Apple Silicon) or `x64.dmg` (Intel).
             - **Linux:** Download `.AppImage` or `.deb`.
+            - **Android:** Download `OpenTwitch_*_android-arm64.apk` and enable **Install unknown apps** if prompted.
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+  build-android:
+    name: Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java (JDK 17)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Configure NDK environment
+        run: |
+          if [ -n "${ANDROID_NDK_LATEST_HOME:-}" ] && [ -d "${ANDROID_NDK_LATEST_HOME}" ]; then
+            NDK_DIR="${ANDROID_NDK_LATEST_HOME}"
+          elif [ -d "${ANDROID_HOME}/ndk" ] && [ -n "$(ls -A "${ANDROID_HOME}/ndk" 2>/dev/null)" ]; then
+            NDK_DIR="${ANDROID_HOME}/ndk/$(ls -1 "${ANDROID_HOME}/ndk" | sort -V | tail -n 1)"
+          else
+            sdkmanager --install "ndk;27.2.12479018"
+            NDK_DIR="${ANDROID_HOME}/ndk/27.2.12479018"
+          fi
+          echo "Using NDK: $NDK_DIR"
+          echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Install Rust stable (Android arm64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: android-arm64
+
+      - name: Install frontend dependencies and run tests
+        run: |
+          npm ci
+          npm test
+
+      - name: Initialize & configure Android project
+        run: |
+          npx tauri android init --ci --skip-targets-install
+          node scripts/configure-android.mjs
+
+      - name: Build Android APK
+        run: npx tauri android build --apk --target aarch64
+
+      - name: Align and sign Android APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          UNSIGNED_APK=$(find src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" | head -n 1)
+          if [ -z "$UNSIGNED_APK" ]; then
+            echo "ERROR: No APK found under src-tauri/gen/android/app/build/outputs/apk"
+            exit 1
+          fi
+          echo "Found APK: $UNSIGNED_APK"
+
+          BUILD_TOOLS=$(find "${ANDROID_HOME}/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS"
+
+          KEYSTORE_PATH="/tmp/opentwitch-release.jks"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_ALIAS="${ANDROID_KEY_ALIAS:-opentwitch}"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
+          else
+            KS_PASS="opentwitch-community-key"
+            KEY_ALIAS="opentwitch"
+            KEY_PASS="$KS_PASS"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass "$KS_PASS" \
+              -keypass "$KEY_PASS" \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=OpenTwitch, OU=OpenSource, O=OpenTwitch, L=Internet, S=Internet, C=US"
+          fi
+
+          mkdir -p android-dist
+          ALIGNED_APK="/tmp/opentwitch-aligned.apk"
+          SIGNED_APK="android-dist/OpenTwitch_${VERSION}_android-arm64.apk"
+
+          "$BUILD_TOOLS/zipalign" -v -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-pass "pass:$KS_PASS" \
+            --key-pass "pass:$KEY_PASS" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" verify --verbose "$SIGNED_APK"
+          ls -lh "$SIGNED_APK"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opentwitch-android-apk
+          path: android-dist/*.apk
+
+  attach-android-release:
+    name: Attach Android APK to GitHub Release
+    needs: [publish-tauri, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: opentwitch-android-apk
+          path: android-dist
+
+      - name: Upload APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" android-dist/*.apk --clobber

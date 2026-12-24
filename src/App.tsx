@@ -38,7 +38,9 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 export const App: React.FC = () => {
   const [view, setView] = useState<AppView>('browse');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth <= 768,
+  );
   const [searchInput, setSearchInput] = useState('');
   const [activeSearch, setActiveSearch] = useState('');
   const [watchTarget, setWatchTarget] = useState<ActiveWatchTarget | null>(null);
@@ -93,16 +95,24 @@ export const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [refreshPersisted, refreshFavStatus, refreshStats]);
 
+  const closeMobileSidebar = () => {
+    if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+      setSidebarCollapsed(true);
+    }
+  };
+
   const openChannel = (login: string) => {
     const clean = login.trim().toLowerCase();
     if (!clean) return;
     setWatchTarget({ kind: 'live', channelLogin: clean });
     setView('watch');
+    closeMobileSidebar();
   };
 
   const openTarget = (target: ActiveWatchTarget) => {
     setWatchTarget(target);
     setView('watch');
+    closeMobileSidebar();
   };
 
   const handleToggleFavorite = async (login: string, displayName: string, avatarUrl: string) => {
@@ -194,11 +204,21 @@ export const App: React.FC = () => {
       </header>
 
       <div className="main-body">
+        {!sidebarCollapsed && (
+          <div
+            className="mobile-sidebar-backdrop"
+            onClick={() => setSidebarCollapsed(true)}
+            aria-hidden="true"
+          />
+        )}
         <aside className={`sidebar ${sidebarCollapsed ? 'collapsed' : ''}`}>
           <nav className="nav-section">
             <button
               className={`nav-btn ${view === 'browse' ? 'active' : ''}`}
-              onClick={() => setView('browse')}
+              onClick={() => {
+                setView('browse');
+                closeMobileSidebar();
+              }}
               title="Browse"
             >
               <Compass size={18} />
@@ -206,7 +226,10 @@ export const App: React.FC = () => {
             </button>
             <button
               className={`nav-btn ${view === 'multistream' ? 'active' : ''}`}
-              onClick={() => setView('multistream')}
+              onClick={() => {
+                setView('multistream');
+                closeMobileSidebar();
+              }}
               title="Multistream"
             >
               <Layers size={18} />
@@ -218,7 +241,10 @@ export const App: React.FC = () => {
             </button>
             <button
               className={`nav-btn ${view === 'history' ? 'active' : ''}`}
-              onClick={() => setView('history')}
+              onClick={() => {
+                setView('history');
+                closeMobileSidebar();
+              }}
               title="Watch History"
             >
               <Clock size={18} />
@@ -226,7 +252,10 @@ export const App: React.FC = () => {
             </button>
             <button
               className={`nav-btn ${view === 'settings' ? 'active' : ''}`}
-              onClick={() => setView('settings')}
+              onClick={() => {
+                setView('settings');
+                closeMobileSidebar();
+              }}
               title="Settings & Privacy"
             >
               <Settings size={18} />

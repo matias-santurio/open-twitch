@@ -74,7 +74,10 @@ button {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
   width: 100vw;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .topbar {
@@ -968,8 +971,173 @@ button {
   animation: spin 0.7s linear infinite;
 }
 
+.mobile-sidebar-backdrop {
+  display: none;
+}
+
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+/* Mobile & Android responsive layout */
+@media (max-width: 768px) {
+  .topbar {
+    padding: 0 10px;
+    gap: 8px;
+  }
+
+  .brand > span:last-child {
+    display: none;
+  }
+
+  .shield-pill > span {
+    display: none;
+  }
+
+  .shield-pill {
+    padding: 6px 8px;
+  }
+
+  .search-bar {
+    padding: 5px 8px;
+  }
+
+  .search-bar input {
+    font-size: 13px;
+  }
+
+  .main-body {
+    position: relative;
+  }
+
+  .mobile-sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.58);
+    z-index: 35;
+  }
+
+  .sidebar {
+    position: fixed;
+    top: calc(var(--topbar-height) + env(safe-area-inset-top, 0px));
+    bottom: env(safe-area-inset-bottom, 0px);
+    left: 0;
+    z-index: 40;
+    width: min(260px, 80vw);
+    box-shadow: 4px 0 24px rgba(0, 0, 0, 0.55);
+  }
+
+  .sidebar.collapsed {
+    display: none;
+  }
+
+  .page-container {
+    padding: 14px 12px 28px;
+  }
+
+  .page-title {
+    font-size: 17px;
+  }
+
+  .stream-grid {
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 12px;
+  }
+
+  .watch-layout {
+    flex-direction: column;
+  }
+
+  .watch-layout:has(.chat-panel) .watch-main {
+    flex: 0 0 auto;
+    max-height: 52vh;
+  }
+
+  .player-stage {
+    min-height: 200px;
+    max-height: 44vh;
+  }
+
+  .channel-info-bar {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+
+  .channel-avatar-lg {
+    width: 40px;
+    height: 40px;
+  }
+
+  .channel-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .channel-actions .btn-primary,
+  .channel-actions .btn-secondary {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  .chat-panel {
+    width: 100%;
+    flex: 1;
+    min-height: 200px;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+
+  .multi-layout {
+    flex-direction: column;
+  }
+
+  .multi-grid-wrap {
+    padding: 10px;
+  }
+
+  .multi-grid.count-2,
+  .multi-grid.count-3,
+  .multi-grid.count-4 {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto;
+  }
+
+  .multi-tile {
+    min-height: 220px;
+  }
+
+  .volume-slider {
+    width: 58px;
+  }
+}
+
+@media (max-width: 768px) and (orientation: landscape) {
+  .watch-layout {
+    flex-direction: row;
+  }
+
+  .watch-layout:has(.chat-panel) .watch-main {
+    flex: 1;
+    max-height: none;
+  }
+
+  .player-stage {
+    max-height: calc(100dvh - var(--topbar-height));
+  }
+
+  .chat-panel {
+    width: 260px;
+    flex: 0 0 260px;
+    border-top: none;
+    border-left: 1px solid var(--border);
+  }
+}
+
+@media (max-width: 480px) {
+  .stream-grid {
+    grid-template-columns: 1fr;
   }
 }
