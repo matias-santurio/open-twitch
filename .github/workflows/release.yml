@@ -99,8 +99,9 @@ jobs:
       - name: Upload APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release create "${GITHUB_REF_NAME}" --title "OpenTwitch ${GITHUB_REF_NAME}" --generate-notes
+          if ! gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --title "OpenTwitch ${GITHUB_REF_NAME}" --generate-notes
           fi
-          gh release upload "${GITHUB_REF_NAME}" android-dist/*.apk --clobber
+          gh release upload "${GITHUB_REF_NAME}" android-dist/*.apk --repo "${GITHUB_REPOSITORY}" --clobber
