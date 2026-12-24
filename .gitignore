@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+dist/
+src-tauri/target/
+
+# OS & editor
+.DS_Store
+*.swp
+.vscode/*
+!.vscode/extensions.json
+
+# Logs
+*.log
+npm-debug.log*

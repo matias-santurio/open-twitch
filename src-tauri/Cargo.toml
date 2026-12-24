@@ -1,0 +1,27 @@
+[package]
+name = "open-twitch"
+version = "0.1.0"
+description = "Open-source, privacy-first Twitch desktop client"
+authors = ["OpenTwitch Contributors"]
+edition = "2021"
+
+[lib]
+name = "open_twitch_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+axum = "0.8"
+tower-http = { version = "0.6", features = ["cors"] }
+url = "2"
+urlencoding = "2"
+chrono = { version = "0.4", features = ["serde"] }
+rand = "0.8"
+thiserror = "2"

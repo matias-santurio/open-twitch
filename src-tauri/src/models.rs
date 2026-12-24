@@ -1,0 +1,142 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamCard {
+    pub broadcaster_id: String,
+    pub login: String,
+    pub display_name: String,
+    pub title: String,
+    pub game_name: String,
+    pub viewer_count: u64,
+    pub thumbnail_url: String,
+    pub avatar_url: String,
+    pub started_at: String,
+    pub is_live: bool,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VodCard {
+    pub id: String,
+    pub title: String,
+    pub channel_login: String,
+    pub channel_display_name: String,
+    pub thumbnail_url: String,
+    pub duration_seconds: u64,
+    pub view_count: u64,
+    pub created_at: String,
+    pub game_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryCard {
+    pub id: String,
+    pub name: String,
+    pub display_name: String,
+    pub viewers_count: u64,
+    pub box_art_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelDetails {
+    pub id: String,
+    pub login: String,
+    pub display_name: String,
+    pub description: String,
+    pub avatar_url: String,
+    pub followers_count: u64,
+    pub is_live: bool,
+    pub stream: Option<StreamCard>,
+    pub vods: Vec<VodCard>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmoteItem {
+    pub code: String,
+    pub url: String,
+    pub provider: String,
+    pub zero_width: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    /// "direct" | "clean_fallback" | "custom_proxy"
+    pub shield_mode: String,
+    /// Optional user-supplied HLS playlist proxy prefix (e.g. "https://eu.luminous.dev/live/")
+    /// Never receives any Twitch auth cookies or credentials.
+    pub custom_proxy_url: String,
+    pub low_latency: bool,
+    pub show_chat: bool,
+    pub chat_font_size: u8,
+    pub auto_resume_vod: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            shield_mode: "clean_fallback".to_string(),
+            custom_proxy_url: String::new(),
+            low_latency: true,
+            show_chat: true,
+            chat_font_size: 13,
+            auto_resume_vod: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchHistoryEntry {
+    /// "live" | "vod"
+    pub kind: String,
+    pub id: String,
+    pub channel_login: String,
+    pub channel_display_name: String,
+    pub title: String,
+    pub thumbnail_url: String,
+    pub position_seconds: f64,
+    pub duration_seconds: f64,
+    pub last_watched_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteChannel {
+    pub login: String,
+    pub display_name: String,
+    pub avatar_url: String,
+    pub added_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedState {
+    pub settings: AppSettings,
+    pub favorites: Vec<FavoriteChannel>,
+    pub history: Vec<WatchHistoryEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ShieldStats {
+    pub ads_detected: u64,
+    pub ads_filtered: u64,
+    pub fallback_switches: u64,
+    pub active_mode: String,
+    pub last_ad_at: Option<i64>,
+    pub proxy_port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackTarget {
+    pub playlist_url: String,
+    pub proxy_port: u16,
+    pub mode: String,
+}
