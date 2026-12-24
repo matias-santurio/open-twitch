@@ -13,6 +13,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { formatDuration } from '../utils/format';
+import { api } from '../api/tauri';
 
 interface VideoPlayerProps {
   playlistUrl: string | null;
@@ -249,10 +250,60 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, [onProgress]);
 
+  const isFullscreenRef = useRef(false);
+  isFullscreenRef.current = isFullscreen;
+
+  const applyFullscreen = useCallback(async (next: boolean) => {
+    setIsFullscreen(next);
+    const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+    if (isTauri) {
+      await api.setFullscreen(next).catch(() => {});
+    } else {
+      const stage = stageRef.current;
+      if (next && stage && !document.fullscreenElement) {
+        await stage.requestFullscreen?.().catch(() => {});
+      } else if (!next && document.fullscreenElement) {
+        await document.exitFullscreen?.().catch(() => {});
+      }
+    }
+
+    // Best-effort landscape orientation lock on mobile touch devices
+    const isTouchOnly =
+      typeof window !== 'undefined' && window.matchMedia?.('(hover: none)').matches;
+    if (isTouchOnly && typeof screen !== 'undefined' && screen.orientation) {
+      const orient = screen.orientation as ScreenOrientation & {
+        lock?: (o: string) => Promise<void>;
+        unlock?: () => void;
+      };
+      if (next) {
+        orient.lock?.('landscape').catch(() => {});
+      } else {
+        try {
+          orient.unlock?.();
+        } catch {
+          // Ignore if unsupported
+        }
+      }
+    }
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    void applyFullscreen(!isFullscreenRef.current);
+  }, [applyFullscreen]);
+
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => {
+      if (!('__TAURI_INTERNALS__' in window)) {
+        setIsFullscreen(Boolean(document.fullscreenElement));
+      }
+    };
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      if (isFullscreenRef.current && '__TAURI_INTERNALS__' in window) {
+        api.setFullscreen(false).catch(() => {});
+      }
+    };
   }, []);
 
   const togglePlay = useCallback(() => {
@@ -295,16 +346,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   };
 
-  const toggleFullscreen = async () => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    if (!document.fullscreenElement) {
-      await stage.requestFullscreen().catch(() => {});
-    } else {
-      await document.exitFullscreen().catch(() => {});
-    }
-  };
-
   const togglePiP = async () => {
     const v = videoRef.current;
     if (!v || !('pictureInPictureEnabled' in document)) return;
@@ -321,8 +362,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // Keyboard shortcuts when not typing in an input
   useEffect(() => {
-    if (compact) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullscreenRef.current) {
+        e.preventDefault();
+        void applyFullscreen(false);
+        return;
+      }
+      if (compact) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
         return;
@@ -338,7 +384,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [compact, togglePlay, toggleMute]);
+  }, [compact, togglePlay, toggleMute, toggleFullscreen, applyFullscreen]);
 
   const handleVideoClick = useCallback(() => {
     const isTouchOnly =
@@ -353,10 +399,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   return (
     <div
       ref={stageRef}
-      className={`player-stage ${!isPlaying || loading || controlsPinned ? 'controls-visible' : ''}`}
+      className={`player-stage ${!isPlaying || loading || controlsPinned ? 'controls-visible' : ''} ${isFullscreen ? 'is-fullscreen' : ''}`}
       onWheel={handleWheel}
       onTouchStart={flashControls}
-      style={compact ? { height: '100%', minHeight: 0, maxHeight: 'none', aspectRatio: 'auto' } : undefined}
+      style={compact && !isFullscreen ? { height: '100%', minHeight: 0, maxHeight: 'none', aspectRatio: 'auto' } : undefined}
     >
       <video
         ref={videoRef}

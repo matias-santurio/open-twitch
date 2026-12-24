@@ -212,6 +212,21 @@ async fn clear_watch_history(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+async fn set_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        window
+            .set_fullscreen(fullscreen)
+            .map_err(|e| format!("Failed to toggle fullscreen: {e}"))?;
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (window, fullscreen);
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -268,6 +283,7 @@ pub fn run() {
             toggle_favorite,
             record_watch_history,
             clear_watch_history,
+            set_fullscreen,
         ])
         .run(tauri::generate_context!())
         .expect("error while running OpenTwitch");

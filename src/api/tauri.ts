@@ -54,4 +54,7 @@ export const api = {
 
   clearWatchHistory: () =>
     invoke<void>('clear_watch_history'),
+
+  setFullscreen: (fullscreen: boolean) =>
+    invoke<void>('set_fullscreen', { fullscreen }),
 };
