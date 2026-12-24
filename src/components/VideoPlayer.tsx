@@ -89,7 +89,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     if (Hls.isSupported()) {
       const hls = new Hls({
-        enableWorker: true,
+        // Avoid Blob Web Workers inside Tauri WebView2 (http://tauri.localhost)
+        enableWorker: false,
         lowLatencyMode: !isVod && lowLatency,
         backBufferLength: isVod ? 90 : 30,
         liveSyncDurationCount: lowLatency ? 2 : 4,
@@ -102,6 +103,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
         setLoading(false);
+        setErrorMsg(null);
         const opts: QualityOption[] = data.levels.map((lvl, idx) => {
           const fps = lvl.frameRate && lvl.frameRate > 35 ? `${Math.round(lvl.frameRate)}` : '';
           const label = lvl.height
@@ -116,7 +118,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           video.currentTime = initialPosition;
         }
         video.play().catch(() => {
-          // Autoplay may require mute in some WebViews
+          // Autoplay may require mute in WebView2 / WKWebView
           video.muted = true;
           setIsMuted(true);
           video.play().catch(() => {});
@@ -135,15 +137,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       });
 
       hls.on(Hls.Events.ERROR, (_evt, data) => {
-        if (!data.fatal) return;
+        const httpCode = data.response?.code ? ` (HTTP ${data.response.code})` : '';
+        if (!data.fatal) {
+          if (data.details === 'levelEmptyError') {
+            setErrorMsg(`Stream playlist empty (ad break) — retrying...`);
+          }
+          return;
+        }
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          setErrorMsg('Stream network error — retrying...');
-          hls.startLoad();
+          setErrorMsg(`Network error: ${data.details}${httpCode}`);
+          if (data.details === 'manifestLoadError' || data.details === 'manifestLoadTimeOut') {
+            setLoading(false);
+          } else {
+            hls.startLoad();
+          }
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          setErrorMsg(`Media error: ${data.details} — recovering...`);
           hls.recoverMediaError();
         } else {
           setLoading(false);
-          setErrorMsg(`Playback error: ${data.details}`);
+          setErrorMsg(`Playback error: ${data.details}${httpCode}`);
           hls.destroy();
         }
       });
@@ -336,9 +349,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {(loading || errorMsg) && (
+      {(!playlistUrl || loading || errorMsg) && (
         <div className="player-center-msg">
-          {loading && !errorMsg && <div className="spinner" />}
+          {(!playlistUrl || loading) && !errorMsg && <div className="spinner" />}
           {errorMsg && (
             <>
               <div style={{ color: '#ff8a8a', fontWeight: 600 }}>{errorMsg}</div>

@@ -2,7 +2,8 @@ use crate::models::{PersistedState, ShieldStats};
 use crate::twitch;
 use axum::{
     extract::{Path, Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderName, HeaderValue, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
     Router,
@@ -31,6 +32,15 @@ pub struct ProxyQuery {
     pub channel: Option<String>,
 }
 
+async fn add_pna_header(req: axum::extract::Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    res.headers_mut().insert(
+        HeaderName::from_static("access-control-allow-private-network"),
+        HeaderValue::from_static("true"),
+    );
+    res
+}
+
 /// Start the local loopback-only HLS proxy server on 127.0.0.1:0 and return its bound port.
 pub async fn start_hls_proxy(state: ProxyState) -> Result<u16, String> {
     let cors = CorsLayer::new()
@@ -42,6 +52,7 @@ pub async fn start_hls_proxy(state: ProxyState) -> Result<u16, String> {
         .route("/live/{channel}", get(handle_live_master))
         .route("/vod/{vod_id}", get(handle_vod_master))
         .route("/proxy", get(handle_proxy))
+        .layer(middleware::from_fn(add_pna_header))
         .layer(cors)
         .with_state(state);
 
@@ -241,51 +252,74 @@ async fn handle_proxy(
         }
     }
 
+    // Never return an empty 0-segment playlist to hls.js, otherwise playback stalls on a black screen.
+    let final_playlist = if analysis.remaining_segments == 0 {
+        resolve_media_playlist_urls(&body, &query.url)
+    } else {
+        analysis.playlist
+    };
+
     (
         status,
         [(
             header::CONTENT_TYPE,
             "application/vnd.apple.mpegurl; charset=utf-8",
         )],
-        analysis.playlist,
+        final_playlist,
     )
         .into_response()
 }
 
 async fn try_fetch_clean_backup(state: &ProxyState, channel: &str) -> Option<String> {
-    let backup_url = {
+    // First try cached backup variant if available
+    let cached_url = {
         let map = state.backup_variants.read().await;
         map.get(channel).cloned()
     };
-
-    let variant_url = match backup_url {
-        Some(u) => u,
-        None => {
-            let master =
-                twitch::fetch_live_master_playlist(&state.client, channel, "embed", None)
-                    .await
-                    .ok()?;
-            let first = extract_first_variant_url(&master)?;
-            let mut map = state.backup_variants.write().await;
-            map.insert(channel.to_string(), first.clone());
-            first
+    if let Some(variant_url) = cached_url {
+        if let Ok(resp) = state.client.get(&variant_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(text) = resp.text().await {
+                    let backup_analysis = analyze_and_filter_media_playlist(&text, &variant_url);
+                    if !backup_analysis.has_stitched_ad && backup_analysis.remaining_segments > 0 {
+                        return Some(backup_analysis.playlist);
+                    }
+                }
+            } else {
+                let mut map = state.backup_variants.write().await;
+                map.remove(channel);
+            }
         }
-    };
-
-    let resp = state.client.get(&variant_url).send().await.ok()?;
-    if !resp.status().is_success() {
-        let mut map = state.backup_variants.write().await;
-        map.remove(channel);
-        return None;
     }
 
-    let text = resp.text().await.ok()?;
-    let backup_analysis = analyze_and_filter_media_playlist(&text, &variant_url);
-    if backup_analysis.has_stitched_ad {
-        return None;
+    // Try alternate player types in descending quality order
+    for player_type in ["embed", "popout", "autoplay"] {
+        let Ok(master) =
+            twitch::fetch_live_master_playlist(&state.client, channel, player_type, None).await
+        else {
+            continue;
+        };
+        let Some(variant_url) = extract_first_variant_url(&master) else {
+            continue;
+        };
+        let Ok(resp) = state.client.get(&variant_url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(text) = resp.text().await else {
+            continue;
+        };
+        let backup_analysis = analyze_and_filter_media_playlist(&text, &variant_url);
+        if !backup_analysis.has_stitched_ad && backup_analysis.remaining_segments > 0 {
+            let mut map = state.backup_variants.write().await;
+            map.insert(channel.to_string(), variant_url);
+            return Some(backup_analysis.playlist);
+        }
     }
 
-    Some(backup_analysis.playlist)
+    None
 }
 
 /// SSRF guard: only allow upstream requests to known Twitch/CDN hosts or the user's configured proxy host.
@@ -366,6 +400,29 @@ pub struct MediaPlaylistAnalysis {
     pub playlist: String,
     pub has_stitched_ad: bool,
     pub filtered_segments: usize,
+    pub remaining_segments: usize,
+}
+
+/// Resolve relative segment/prefetch URLs without filtering out segments (used as safe fallback
+/// when a media playlist contains only pre-roll ad segments and no clean backup is available).
+pub fn resolve_media_playlist_urls(m3u8: &str, playlist_url: &str) -> String {
+    let base = Url::parse(playlist_url).ok();
+    m3u8.lines()
+        .map(|line| {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                resolve_url(&base, trimmed).unwrap_or_else(|| line.to_string())
+            } else if trimmed.starts_with("#EXT-X-TWITCH-PREFETCH:") {
+                let uri = trimmed.trim_start_matches("#EXT-X-TWITCH-PREFETCH:").trim();
+                resolve_url(&base, uri)
+                    .map(|r| format!("#EXT-X-TWITCH-PREFETCH:{r}"))
+                    .unwrap_or_else(|| line.to_string())
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Inspect a media HLS playlist for Twitch stitched ad markers (`twitch-stitched-ad`, `Amazon`, etc.),
@@ -376,6 +433,7 @@ pub fn analyze_and_filter_media_playlist(m3u8: &str, playlist_url: &str) -> Medi
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut has_stitched_ad = false;
     let mut filtered_segments = 0usize;
+    let mut remaining_segments = 0usize;
     let mut skip_next_uri = false;
 
     for line in &lines {
@@ -417,6 +475,7 @@ pub fn analyze_and_filter_media_playlist(m3u8: &str, playlist_url: &str) -> Medi
                 skip_next_uri = true;
                 continue;
             }
+            remaining_segments += 1;
             out.push((*line).to_string());
             continue;
         }
@@ -441,6 +500,7 @@ pub fn analyze_and_filter_media_playlist(m3u8: &str, playlist_url: &str) -> Medi
         playlist: out.join("\n"),
         has_stitched_ad,
         filtered_segments,
+        remaining_segments,
     }
 }
 
@@ -506,5 +566,32 @@ seg_live_100.ts
         assert!(res
             .playlist
             .contains("https://video-weaver.jfk04.hls.ttvnw.net/v1/playlist/seg_live_100.ts"));
+    }
+
+    #[tokio::test]
+    #[ignore = "hits live Twitch via local hls_proxy"]
+    async fn live_proxy_e2e() {
+        let client = twitch::build_http_client();
+        let streams = twitch::fetch_top_streams(&client, 3, None).await.unwrap();
+        let ch = &streams[0].login;
+        let state = ProxyState {
+            client: client.clone(),
+            persisted: Arc::new(RwLock::new(PersistedState::default())),
+            stats: Arc::new(RwLock::new(ShieldStats::default())),
+            backup_variants: Arc::new(RwLock::new(HashMap::new())),
+        };
+        let port = start_hls_proxy(state).await.unwrap();
+        let master_url = format!("http://127.0.0.1:{port}/live/{ch}.m3u8?r=0");
+        let resp = client.get(&master_url).send().await.unwrap();
+        println!("MASTER status={} ct={:?}", resp.status(), resp.headers().get("content-type"));
+        let master = resp.text().await.unwrap();
+        println!("MASTER head:\n{}", master.lines().take(12).collect::<Vec<_>>().join("\n"));
+        let first_proxy_line = master.lines().find(|l| l.starts_with("/proxy?")).expect("no rewritten /proxy line");
+        let media_url = format!("http://127.0.0.1:{port}{first_proxy_line}");
+        let mresp = client.get(&media_url).send().await.unwrap();
+        println!("MEDIA status={} ct={:?}", mresp.status(), mresp.headers().get("content-type"));
+        let media = mresp.text().await.unwrap();
+        println!("MEDIA len={} lines={}\nHEAD:\n{}", media.len(), media.lines().count(), media.lines().take(20).collect::<Vec<_>>().join("\n"));
+        assert!(media.contains("#EXTINF:"), "Media playlist has NO EXTINF segments!");
     }
 }
