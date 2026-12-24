@@ -197,6 +197,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const onPause = () => setIsPlaying(false);
     const onWaiting = () => setLoading(true);
     const onPlaying = () => setLoading(false);
+    const onCanPlay = () => setLoading(false);
     const onTimeUpdate = () => {
       setCurrentTime(video.currentTime || 0);
       setDuration(Number.isFinite(video.duration) ? video.duration : 0);
@@ -206,6 +207,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     video.addEventListener('pause', onPause);
     video.addEventListener('waiting', onWaiting);
     video.addEventListener('playing', onPlaying);
+    video.addEventListener('canplay', onCanPlay);
     video.addEventListener('timeupdate', onTimeUpdate);
 
     const progressInterval = window.setInterval(() => {
@@ -226,6 +228,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       video.removeEventListener('pause', onPause);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('timeupdate', onTimeUpdate);
       window.clearInterval(progressInterval);
     };
@@ -327,7 +330,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       ref={stageRef}
       className={`player-stage ${!isPlaying || loading ? 'controls-visible' : ''}`}
       onWheel={handleWheel}
-      style={compact ? { height: '100%', maxHeight: 'none', aspectRatio: 'auto' } : undefined}
+      style={compact ? { height: '100%', minHeight: 0, maxHeight: 'none', aspectRatio: 'auto' } : undefined}
     >
       <video
         ref={videoRef}

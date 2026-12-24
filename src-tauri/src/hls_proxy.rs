@@ -41,20 +41,27 @@ async fn add_pna_header(req: axum::extract::Request, next: Next) -> Response {
     res
 }
 
-/// Start the local loopback-only HLS proxy server on 127.0.0.1:0 and return its bound port.
-pub async fn start_hls_proxy(state: ProxyState) -> Result<u16, String> {
+/// Build the Axum router for the local HLS proxy with CORS and Private Network Access headers
+/// applied to both OPTIONS preflights and GET responses.
+pub fn build_proxy_router(state: ProxyState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
-        .allow_headers(Any);
+        .allow_headers(Any)
+        .allow_private_network(true);
 
-    let app = Router::new()
+    Router::new()
         .route("/live/{channel}", get(handle_live_master))
         .route("/vod/{vod_id}", get(handle_vod_master))
         .route("/proxy", get(handle_proxy))
-        .layer(middleware::from_fn(add_pna_header))
         .layer(cors)
-        .with_state(state);
+        .layer(middleware::from_fn(add_pna_header))
+        .with_state(state)
+}
+
+/// Start the local loopback-only HLS proxy server on 127.0.0.1:0 and return its bound port.
+pub async fn start_hls_proxy(state: ProxyState) -> Result<u16, String> {
+    let app = build_proxy_router(state);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -403,7 +410,7 @@ pub struct MediaPlaylistAnalysis {
     pub remaining_segments: usize,
 }
 
-/// Resolve relative segment/prefetch URLs without filtering out segments (used as safe fallback
+/// Resolve relative segment/prefetch/map URLs without filtering out segments (used as safe fallback
 /// when a media playlist contains only pre-roll ad segments and no clean backup is available).
 pub fn resolve_media_playlist_urls(m3u8: &str, playlist_url: &str) -> String {
     let base = Url::parse(playlist_url).ok();
@@ -417,6 +424,8 @@ pub fn resolve_media_playlist_urls(m3u8: &str, playlist_url: &str) -> String {
                 resolve_url(&base, uri)
                     .map(|r| format!("#EXT-X-TWITCH-PREFETCH:{r}"))
                     .unwrap_or_else(|| line.to_string())
+            } else if trimmed.starts_with("#EXT-X-MAP:") {
+                resolve_quoted_uri_attribute(&base, trimmed).unwrap_or_else(|| line.to_string())
             } else {
                 line.to_string()
             }
@@ -442,10 +451,18 @@ pub fn analyze_and_filter_media_playlist(m3u8: &str, playlist_url: &str) -> Medi
         if trimmed.starts_with("#EXT-X-DATERANGE")
             && (trimmed.contains("twitch-stitched-ad")
                 || trimmed.contains("stitched-ad")
+                || trimmed.contains("twitch-ad-quartile")
                 || trimmed.contains("SCTE35-OUT"))
         {
             has_stitched_ad = true;
             // Strip ad date-range metadata from the playlist delivered to the player.
+            continue;
+        }
+
+        if trimmed.starts_with("#EXT-X-MAP:") {
+            out.push(
+                resolve_quoted_uri_attribute(&base, trimmed).unwrap_or_else(|| (*line).to_string()),
+            );
             continue;
         }
 
@@ -513,6 +530,21 @@ fn resolve_url(base: &Option<Url>, candidate: &str) -> Option<String> {
         .map(|u| u.to_string())
 }
 
+fn resolve_quoted_uri_attribute(base: &Option<Url>, tag_line: &str) -> Option<String> {
+    let uri_key = "URI=\"";
+    let start = tag_line.find(uri_key)? + uri_key.len();
+    let rest = &tag_line[start..];
+    let end = rest.find('"')?;
+    let raw_uri = &rest[..end];
+    let resolved = resolve_url(base, raw_uri)?;
+    Some(format!(
+        "{}{}{}",
+        &tag_line[..start],
+        resolved,
+        &rest[end..]
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -566,6 +598,57 @@ seg_live_100.ts
         assert!(res
             .playlist
             .contains("https://video-weaver.jfk04.hls.ttvnw.net/v1/playlist/seg_live_100.ts"));
+    }
+
+    #[test]
+    fn resolves_relative_ext_x_map_uri_in_fmp4_playlists() {
+        let playlist = "\
+#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-MAP:URI=\"init.mp4\"
+#EXTINF:2.000,live
+seg_1.mp4
+";
+        let res = analyze_and_filter_media_playlist(
+            playlist,
+            "https://ae6efad49b8a.j.cloudfront.hls.ttvnw.net/v1/segment/index.m3u8",
+        );
+        assert!(res.playlist.contains(
+            "#EXT-X-MAP:URI=\"https://ae6efad49b8a.j.cloudfront.hls.ttvnw.net/v1/segment/init.mp4\""
+        ));
+        assert!(res.playlist.contains(
+            "https://ae6efad49b8a.j.cloudfront.hls.ttvnw.net/v1/segment/seg_1.mp4"
+        ));
+    }
+
+    #[tokio::test]
+    async fn options_preflight_includes_private_network_header() {
+        let client = twitch::build_http_client();
+        let state = ProxyState {
+            client: client.clone(),
+            persisted: Arc::new(RwLock::new(PersistedState::default())),
+            stats: Arc::new(RwLock::new(ShieldStats::default())),
+            backup_variants: Arc::new(RwLock::new(HashMap::new())),
+        };
+        let port = start_hls_proxy(state).await.unwrap();
+        let resp = client
+            .request(
+                reqwest::Method::OPTIONS,
+                format!("http://127.0.0.1:{port}/live/test.m3u8"),
+            )
+            .header("Origin", "http://tauri.localhost")
+            .header("Access-Control-Request-Method", "GET")
+            .header("Access-Control-Request-Private-Network", "true")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-private-network")
+                .and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
     }
 
     #[tokio::test]

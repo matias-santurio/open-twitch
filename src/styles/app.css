@@ -295,6 +295,7 @@ button {
 .page-container {
   padding: 20px 24px 40px;
   max-width: 1600px;
+  width: 100%;
   margin: 0 auto;
 }
 
@@ -540,7 +541,9 @@ button {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
+  min-height: 240px;
   max-height: calc(100vh - 150px);
+  flex-shrink: 0;
   background: #000;
   overflow: hidden;
   user-select: none;
@@ -685,6 +688,7 @@ button {
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .channel-info-left {
