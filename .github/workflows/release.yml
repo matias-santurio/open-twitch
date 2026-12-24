@@ -87,7 +87,7 @@ jobs:
   attach-android-release:
     name: Attach Android APK to GitHub Release
     needs: [publish-tauri, build-android]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.build-android.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download Android APK artifact
@@ -100,4 +100,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" --title "OpenTwitch ${GITHUB_REF_NAME}" --generate-notes
+          fi
           gh release upload "${GITHUB_REF_NAME}" android-dist/*.apk --clobber
