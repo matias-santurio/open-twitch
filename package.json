@@ -1,7 +1,7 @@
 {
   "name": "open-twitch",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Open-source, privacy-first Twitch desktop client built with Tauri, Rust, React, and hls.js",
   "type": "module",
   "scripts": {
