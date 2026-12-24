@@ -81,10 +81,52 @@ export interface FavoriteChannel {
   addedAt: number;
 }
 
+export interface AuthAccount {
+  userId: string;
+  login: string;
+  displayName: string;
+  avatarUrl: string;
+}
+
+export interface DeviceAuthStart {
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  verificationUriComplete: string;
+  expiresIn: number;
+  interval: number;
+}
+
+export interface DeviceAuthPollResult {
+  status: 'pending' | 'authorized' | 'slow_down' | 'expired' | 'error' | string;
+  account: AuthAccount | null;
+  message: string | null;
+}
+
+export interface FollowedChannel {
+  broadcasterId: string;
+  login: string;
+  displayName: string;
+  avatarUrl: string;
+}
+
+export interface FollowedChannelsResponse {
+  live: StreamCard[];
+  offline: FollowedChannel[];
+}
+
+export interface SearchResults {
+  categories: CategoryCard[];
+  matchedCategory: CategoryCard | null;
+  categoryStreams: StreamCard[];
+  channels: StreamCard[];
+}
+
 export interface PersistedState {
   settings: AppSettings;
   favorites: FavoriteChannel[];
   history: WatchHistoryEntry[];
+  account: AuthAccount | null;
 }
 
 export interface ShieldStats {
@@ -102,7 +144,7 @@ export interface PlaybackTarget {
   mode: string;
 }
 
-export type AppView = 'browse' | 'watch' | 'multistream' | 'history' | 'settings';
+export type AppView = 'browse' | 'following' | 'watch' | 'multistream' | 'history' | 'settings';
 
 export interface ActiveWatchTarget {
   kind: 'live' | 'vod';

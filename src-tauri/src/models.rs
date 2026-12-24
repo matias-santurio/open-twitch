@@ -114,12 +114,113 @@ pub struct FavoriteChannel {
     pub added_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TwitchAuth {
+    pub access_token: String,
+    #[serde(default)]
+    pub refresh_token: String,
+    pub user_id: String,
+    pub login: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub avatar_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthAccount {
+    pub user_id: String,
+    pub login: String,
+    pub display_name: String,
+    pub avatar_url: String,
+}
+
+impl From<&TwitchAuth> for AuthAccount {
+    fn from(auth: &TwitchAuth) -> Self {
+        Self {
+            user_id: auth.user_id.clone(),
+            login: auth.login.clone(),
+            display_name: auth.display_name.clone(),
+            avatar_url: auth.avatar_url.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedState {
     pub settings: AppSettings,
     pub favorites: Vec<FavoriteChannel>,
     pub history: Vec<WatchHistoryEntry>,
+    #[serde(default)]
+    pub auth: Option<TwitchAuth>,
+}
+
+/// Safe projection of PersistedState returned to the WebView (never exposes OAuth tokens).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedStateView {
+    pub settings: AppSettings,
+    pub favorites: Vec<FavoriteChannel>,
+    pub history: Vec<WatchHistoryEntry>,
+    pub account: Option<AuthAccount>,
+}
+
+impl From<&PersistedState> for PersistedStateView {
+    fn from(state: &PersistedState) -> Self {
+        Self {
+            settings: state.settings.clone(),
+            favorites: state.favorites.clone(),
+            history: state.history.clone(),
+            account: state.auth.as_ref().map(AuthAccount::from),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAuthStart {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAuthPollResult {
+    /// "pending" | "authorized" | "slow_down" | "expired" | "error"
+    pub status: String,
+    pub account: Option<AuthAccount>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowedChannel {
+    pub broadcaster_id: String,
+    pub login: String,
+    pub display_name: String,
+    pub avatar_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowedChannelsResponse {
+    pub live: Vec<StreamCard>,
+    pub offline: Vec<FollowedChannel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResults {
+    pub categories: Vec<CategoryCard>,
+    pub matched_category: Option<CategoryCard>,
+    pub category_streams: Vec<StreamCard>,
+    pub channels: Vec<StreamCard>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

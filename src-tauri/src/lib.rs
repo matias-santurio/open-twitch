@@ -8,8 +8,9 @@ use chrono::Utc;
 use emotes::EmoteCache;
 use hls_proxy::ProxyState;
 use models::{
-    AppSettings, CategoryCard, ChannelDetails, EmoteItem, FavoriteChannel, PersistedState,
-    PlaybackTarget, ShieldStats, StreamCard, WatchHistoryEntry,
+    AppSettings, AuthAccount, CategoryCard, ChannelDetails, DeviceAuthPollResult, DeviceAuthStart,
+    EmoteItem, FavoriteChannel, FollowedChannelsResponse, PersistedState, PersistedStateView,
+    PlaybackTarget, SearchResults, ShieldStats, StreamCard, WatchHistoryEntry,
 };
 use reqwest::Client;
 use std::collections::HashMap;
@@ -50,6 +51,129 @@ async fn search_channels(
     query: String,
 ) -> Result<Vec<StreamCard>, String> {
     twitch::search_channels(&state.client, &query).await
+}
+
+#[tauri::command]
+async fn search_twitch(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<SearchResults, String> {
+    twitch::search_twitch(&state.client, &query).await
+}
+
+#[tauri::command]
+async fn start_twitch_login(state: State<'_, AppState>) -> Result<DeviceAuthStart, String> {
+    twitch::start_device_auth(&state.client).await
+}
+
+#[tauri::command]
+async fn poll_twitch_login(
+    state: State<'_, AppState>,
+    device_code: String,
+) -> Result<DeviceAuthPollResult, String> {
+    match twitch::poll_device_auth(&state.client, &device_code).await {
+        Ok(twitch::DevicePollOutcome::Pending) => Ok(DeviceAuthPollResult {
+            status: "pending".to_string(),
+            account: None,
+            message: None,
+        }),
+        Ok(twitch::DevicePollOutcome::SlowDown) => Ok(DeviceAuthPollResult {
+            status: "slow_down".to_string(),
+            account: None,
+            message: None,
+        }),
+        Ok(twitch::DevicePollOutcome::Expired(msg)) => Ok(DeviceAuthPollResult {
+            status: "expired".to_string(),
+            account: None,
+            message: Some(msg),
+        }),
+        Ok(twitch::DevicePollOutcome::Authorized(auth)) => {
+            let account = AuthAccount::from(&auth);
+            let snapshot = {
+                let mut guard = state.persisted.write().await;
+                guard.auth = Some(auth);
+                guard.clone()
+            };
+            storage::save_state(&state.data_dir, &snapshot)?;
+            Ok(DeviceAuthPollResult {
+                status: "authorized".to_string(),
+                account: Some(account),
+                message: None,
+            })
+        }
+        Err(err) => Ok(DeviceAuthPollResult {
+            status: "error".to_string(),
+            account: None,
+            message: Some(err),
+        }),
+    }
+}
+
+#[tauri::command]
+async fn logout_twitch(state: State<'_, AppState>) -> Result<(), String> {
+    let (token, snapshot) = {
+        let mut guard = state.persisted.write().await;
+        let token = guard.auth.take().map(|a| a.access_token);
+        (token, guard.clone())
+    };
+    storage::save_state(&state.data_dir, &snapshot)?;
+    if let Some(tok) = token {
+        twitch::revoke_auth_token(&state.client, &tok).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_followed_channels(
+    state: State<'_, AppState>,
+) -> Result<FollowedChannelsResponse, String> {
+    let auth = {
+        let guard = state.persisted.read().await;
+        guard.auth.clone()
+    };
+    let Some(auth) = auth else {
+        return Ok(FollowedChannelsResponse::default());
+    };
+    let (response, refreshed_auth) = twitch::fetch_followed_channels(&state.client, &auth).await?;
+    if let Some(updated) = refreshed_auth {
+        let snapshot = {
+            let mut guard = state.persisted.write().await;
+            guard.auth = Some(updated);
+            guard.clone()
+        };
+        let _ = storage::save_state(&state.data_dir, &snapshot);
+    }
+    Ok(response)
+}
+
+#[tauri::command]
+async fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") {
+        return Err("Only https:// URLs can be opened externally".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -136,8 +260,9 @@ async fn get_shield_stats(state: State<'_, AppState>) -> Result<ShieldStats, Str
 }
 
 #[tauri::command]
-async fn get_persisted_state(state: State<'_, AppState>) -> Result<PersistedState, String> {
-    Ok(state.persisted.read().await.clone())
+async fn get_persisted_state(state: State<'_, AppState>) -> Result<PersistedStateView, String> {
+    let guard = state.persisted.read().await;
+    Ok(PersistedStateView::from(&*guard))
 }
 
 #[tauri::command]
@@ -272,8 +397,14 @@ pub fn run() {
             get_top_streams,
             get_top_categories,
             search_channels,
+            search_twitch,
             get_channel_details,
             get_favorites_status,
+            start_twitch_login,
+            poll_twitch_login,
+            logout_twitch,
+            get_followed_channels,
+            open_external_url,
             get_live_playback_url,
             get_vod_playback_url,
             get_channel_emotes,

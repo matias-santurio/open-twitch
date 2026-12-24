@@ -1,16 +1,24 @@
 import React, { useState } from 'react';
-import { Lock, Save, ShieldCheck, Sliders } from 'lucide-react';
-import type { AppSettings, ShieldMode, ShieldStats } from '../types';
+import { Lock, LogIn, LogOut, Save, ShieldCheck, Sliders, User } from 'lucide-react';
+import type { AppSettings, AuthAccount, ShieldMode, ShieldStats } from '../types';
 
 interface SettingsViewProps {
   settings: AppSettings;
   shieldStats: ShieldStats | null;
+  account: AuthAccount | null;
+  followedLiveCount: number;
+  onOpenLogin: () => void;
+  onLogout: () => void;
   onSave: (next: AppSettings) => Promise<void>;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   shieldStats,
+  account,
+  followedLiveCount,
+  onOpenLogin,
+  onLogout,
   onSave,
 }) => {
   const [draft, setDraft] = useState<AppSettings>(settings);
@@ -32,6 +40,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       <div className="settings-grid">
+        <section className="settings-card">
+          <h3>
+            <User size={17} color="var(--accent-hover)" /> Twitch Account (Optional)
+          </h3>
+          {account ? (
+            <div className="field-row" style={{ flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                {account.avatarUrl && (
+                  <img
+                    src={account.avatarUrl}
+                    alt={account.displayName}
+                    className="card-avatar"
+                  />
+                )}
+                <div>
+                  <div style={{ fontWeight: 700 }}>{account.displayName}</div>
+                  <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+                    @{account.login} · {followedLiveCount} followed channels live right now
+                  </div>
+                </div>
+              </div>
+              <button className="btn-secondary" onClick={onLogout}>
+                <LogOut size={14} /> Sign Out
+              </button>
+            </div>
+          ) : (
+            <div className="field-row" style={{ flexWrap: 'wrap' }}>
+              <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
+                Sign in with a Twitch activation code to see your followed channels live in the
+                sidebar and home screen. HLS playback remains strictly anonymous.
+              </div>
+              <button className="btn-primary" onClick={onOpenLogin}>
+                <LogIn size={14} /> Sign in with Twitch
+              </button>
+            </div>
+          )}
+        </section>
+
         <section className="settings-card">
           <h3>
             <ShieldCheck size={17} color="var(--success)" /> Local HLS Ad-Shield (Rust Loopback Proxy)
@@ -152,14 +198,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </thead>
             <tbody>
               <tr>
-                <td><code>gql.twitch.tv</code> / <code>usher.ttvnw.net</code></td>
-                <td>Live directory, search, VODs, anonymous HLS playlists</td>
-                <td>None (anonymous)</td>
+                <td><code>gql.twitch.tv</code> / <code>api.twitch.tv</code></td>
+                <td>Directory, category search, VODs, and (if signed in) followed channels</td>
+                <td>Optional OAuth token (only if signed in)</td>
               </tr>
               <tr>
-                <td><code>*.hls.ttvnw.net</code> / Twitch CDNs</td>
-                <td>HLS video segments & thumbnails</td>
-                <td>None</td>
+                <td><code>id.twitch.tv</code></td>
+                <td>Optional Twitch Device Code login &amp; token refresh</td>
+                <td>Only during opt-in login / refresh</td>
+              </tr>
+              <tr>
+                <td><code>usher.ttvnw.net</code> / <code>*.hls.ttvnw.net</code></td>
+                <td>Anonymous HLS playlists, video segments &amp; thumbnails</td>
+                <td>None (always anonymous)</td>
               </tr>
               <tr>
                 <td><code>irc-ws.chat.twitch.tv</code></td>

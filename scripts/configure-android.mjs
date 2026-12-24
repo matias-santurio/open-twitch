@@ -117,7 +117,9 @@ const packageDecl = pkgMatch ? pkgMatch[0] : 'package org.opentwitch.client';
 
 const mainActivityKt = `${packageDecl}
 
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -135,6 +137,19 @@ class MainActivity : TauriActivity() {
     fun setFullscreen(enabled: Boolean) {
       runOnUiThread {
         applyImmersiveFullscreen(enabled)
+      }
+    }
+
+    @JavascriptInterface
+    fun openUrl(url: String) {
+      if (!url.startsWith("https://")) return
+      runOnUiThread {
+        try {
+          val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+          intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          startActivity(intent)
+        } catch (_: Exception) {
+        }
       }
     }
   }

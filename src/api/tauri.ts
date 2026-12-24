@@ -3,14 +3,23 @@ import type {
   AppSettings,
   CategoryCard,
   ChannelDetails,
+  DeviceAuthPollResult,
+  DeviceAuthStart,
   EmoteItem,
   FavoriteChannel,
+  FollowedChannelsResponse,
   PersistedState,
   PlaybackTarget,
+  SearchResults,
   ShieldStats,
   StreamCard,
   WatchHistoryEntry,
 } from '../types';
+
+interface AndroidBridge {
+  setFullscreen?: (enabled: boolean) => void;
+  openUrl?: (url: string) => void;
+}
 
 export const api = {
   getTopStreams: (limit = 24, category?: string) =>
@@ -21,6 +30,34 @@ export const api = {
 
   searchChannels: (query: string) =>
     invoke<StreamCard[]>('search_channels', { query }),
+
+  searchTwitch: (query: string) =>
+    invoke<SearchResults>('search_twitch', { query }),
+
+  startTwitchLogin: () =>
+    invoke<DeviceAuthStart>('start_twitch_login'),
+
+  pollTwitchLogin: (deviceCode: string) =>
+    invoke<DeviceAuthPollResult>('poll_twitch_login', { deviceCode }),
+
+  logoutTwitch: () =>
+    invoke<void>('logout_twitch'),
+
+  getFollowedChannels: () =>
+    invoke<FollowedChannelsResponse>('get_followed_channels'),
+
+  openExternalUrl: async (url: string) => {
+    const android = (window as unknown as { OpenTwitchAndroid?: AndroidBridge }).OpenTwitchAndroid;
+    if (android?.openUrl) {
+      android.openUrl(url);
+      return;
+    }
+    try {
+      await invoke<void>('open_external_url', { url });
+    } catch {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  },
 
   getChannelDetails: (login: string) =>
     invoke<ChannelDetails>('get_channel_details', { login }),
