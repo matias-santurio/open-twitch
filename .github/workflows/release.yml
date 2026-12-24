@@ -17,12 +17,16 @@ jobs:
         include:
           - platform: windows-latest
             args: ''
+            target: ''
           - platform: macos-latest
             args: '--target aarch64-apple-darwin'
+            target: 'aarch64-apple-darwin'
           - platform: macos-latest
             args: '--target x86_64-apple-darwin'
+            target: 'x86_64-apple-darwin'
           - platform: ubuntu-22.04
             args: ''
+            target: ''
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -37,7 +41,7 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.target }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -50,7 +54,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
-      - name: Install frontend dependencies & run tests
+      - name: Install frontend dependencies and run tests
         run: |
           npm ci
           npm test
@@ -60,15 +64,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
-          releaseName: 'OpenTwitch ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}'
+          tagName: v__VERSION__
+          releaseName: "OpenTwitch v__VERSION__"
           releaseBody: |
             ## OpenTwitch Release
 
             100% open-source, privacy-first Twitch desktop client built cleanly via GitHub Actions directly from source.
 
             ### Downloads
-            - **Windows:** Download the `*-setup.exe` (NSIS) or `.msi` installer. *(Unsigned indie binary: click **More info → Run anyway** on Windows SmartScreen if prompted.)*
+            - **Windows:** Download the `*-setup.exe` (NSIS) or `.msi` installer. *(Unsigned indie binary: click **More info -> Run anyway** on Windows SmartScreen if prompted.)*
             - **macOS:** Download the `aarch64.dmg` (Apple Silicon) or `x64.dmg` (Intel).
             - **Linux:** Download `.AppImage` or `.deb`.
           releaseDraft: false
