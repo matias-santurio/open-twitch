@@ -3,13 +3,14 @@ pub mod hls_proxy;
 pub mod models;
 pub mod storage;
 pub mod twitch;
+pub mod updater;
 
 use emotes::EmoteCache;
 use hls_proxy::ProxyState;
 use models::{
     AppSettings, AuthAccount, CategoryCard, ChannelDetails, DeviceAuthPollResult, DeviceAuthStart,
-    EmoteItem, FollowedChannelsResponse, PersistedState, PersistedStateView, PlaybackTarget,
-    SearchResults, ShieldStats, StreamCard, WatchHistoryEntry,
+    DownloadedUpdate, EmoteItem, FollowedChannelsResponse, PersistedState, PersistedStateView,
+    PlaybackTarget, SearchResults, ShieldStats, StreamCard, UpdateInfo, WatchHistoryEntry,
 };
 use reqwest::Client;
 use std::collections::HashMap;
@@ -22,6 +23,7 @@ pub struct AppState {
     pub client: Client,
     pub proxy_port: u16,
     pub data_dir: PathBuf,
+    pub cache_dir: PathBuf,
     pub persisted: Arc<RwLock<PersistedState>>,
     pub stats: Arc<RwLock<ShieldStats>>,
     pub emotes: EmoteCache,
@@ -344,6 +346,20 @@ async fn clear_watch_history(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn check_for_update(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
+    updater::check_for_update(&state.client).await
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    state: State<'_, AppState>,
+    asset_url: String,
+    asset_name: String,
+) -> Result<DownloadedUpdate, String> {
+    updater::download_and_launch_update(&state.cache_dir, &asset_url, &asset_name).await
+}
+
+#[tauri::command]
 async fn set_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<(), String> {
     #[cfg(desktop)]
     {
@@ -366,6 +382,10 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("open-twitch"));
+            let cache_dir = app
+                .path()
+                .app_cache_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("open-twitch-cache"));
             let initial_state = storage::load_state(&data_dir);
             let active_mode = initial_state.settings.shield_mode.clone();
 
@@ -392,6 +412,7 @@ pub fn run() {
                 client,
                 proxy_port,
                 data_dir,
+                cache_dir,
                 persisted,
                 stats,
                 emotes: EmoteCache::default(),
@@ -419,6 +440,8 @@ pub fn run() {
             update_settings,
             record_watch_history,
             clear_watch_history,
+            check_for_update,
+            download_and_install_update,
             set_fullscreen,
         ])
         .run(tauri::generate_context!())

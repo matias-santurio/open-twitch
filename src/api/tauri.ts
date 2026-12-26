@@ -5,6 +5,7 @@ import type {
   ChannelDetails,
   DeviceAuthPollResult,
   DeviceAuthStart,
+  DownloadedUpdate,
   EmoteItem,
   FollowedChannelsResponse,
   PersistedState,
@@ -12,12 +13,14 @@ import type {
   SearchResults,
   ShieldStats,
   StreamCard,
+  UpdateInfo,
   WatchHistoryEntry,
 } from '../types';
 
 interface AndroidBridge {
   setFullscreen?: (enabled: boolean) => void;
   openUrl?: (url: string) => void;
+  installApk?: (filePath: string) => string;
 }
 
 export const api = {
@@ -87,6 +90,20 @@ export const api = {
 
   clearWatchHistory: () =>
     invoke<void>('clear_watch_history'),
+
+  checkForUpdate: () =>
+    invoke<UpdateInfo>('check_for_update'),
+
+  downloadAndInstallUpdate: (assetUrl: string, assetName: string) =>
+    invoke<DownloadedUpdate>('download_and_install_update', { assetUrl, assetName }),
+
+  installAndroidApk: (filePath: string): string => {
+    const android = (window as unknown as { OpenTwitchAndroid?: AndroidBridge }).OpenTwitchAndroid;
+    if (!android?.installApk) {
+      return 'ERROR:Android installer bridge unavailable';
+    }
+    return android.installApk(filePath);
+  },
 
   setFullscreen: (fullscreen: boolean) =>
     invoke<void>('set_fullscreen', { fullscreen }),

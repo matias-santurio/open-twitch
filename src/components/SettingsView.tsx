@@ -1,12 +1,16 @@
 import React, { useState } from 'react';
-import { Lock, LogIn, LogOut, Save, ShieldCheck, Sliders, User } from 'lucide-react';
-import type { AppSettings, AuthAccount, ShieldMode, ShieldStats } from '../types';
+import { Download, Lock, LogIn, LogOut, RefreshCw, Save, ShieldCheck, Sliders, User } from 'lucide-react';
+import type { AppSettings, AuthAccount, ShieldMode, ShieldStats, UpdateInfo } from '../types';
 
 interface SettingsViewProps {
   settings: AppSettings;
   shieldStats: ShieldStats | null;
   account: AuthAccount | null;
   followedLiveCount: number;
+  updateInfo: UpdateInfo | null;
+  checkingUpdate: boolean;
+  onCheckUpdate: () => void;
+  onOpenUpdateModal: () => void;
   onOpenLogin: () => void;
   onLogout: () => void;
   onSave: (next: AppSettings) => Promise<void>;
@@ -17,6 +21,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   shieldStats,
   account,
   followedLiveCount,
+  updateInfo,
+  checkingUpdate,
+  onCheckUpdate,
+  onOpenUpdateModal,
   onOpenLogin,
   onLogout,
   onSave,
@@ -181,6 +189,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <section className="settings-card">
           <h3>
+            <Download size={17} color="var(--success)" /> App Updates
+          </h3>
+          <div className="field-row" style={{ flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontWeight: 600 }}>
+                {updateInfo
+                  ? updateInfo.hasUpdate
+                    ? `Update available: v${updateInfo.latestVersion} (installed: v${updateInfo.currentVersion})`
+                    : `Up to date (v${updateInfo.currentVersion})`
+                  : 'Check GitHub Releases for new versions'}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                Downloads signed releases directly from GitHub with in-app installation on Android &amp; Windows.
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              {updateInfo?.hasUpdate && (
+                <button className="btn-primary" onClick={onOpenUpdateModal}>
+                  <Download size={14} /> Update to v{updateInfo.latestVersion}
+                </button>
+              )}
+              <button
+                className="btn-secondary"
+                onClick={onCheckUpdate}
+                disabled={checkingUpdate}
+              >
+                <RefreshCw size={14} /> {checkingUpdate ? 'Checking...' : 'Check Now'}
+              </button>
+            </div>
+          </div>
+
+          <label className="field-row" style={{ cursor: 'pointer' }}>
+            <div>
+              <div style={{ fontWeight: 600 }}>Automatically Check for Updates on Startup</div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                Queries public GitHub Releases metadata when the app opens
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={draft.autoCheckUpdates}
+              onChange={(e) => setDraft({ ...draft, autoCheckUpdates: e.target.checked })}
+            />
+          </label>
+        </section>
+
+        <section className="settings-card">
+          <h3>
             <Lock size={17} color="var(--success)" /> Privacy & Network Transparency Audit
           </h3>
           <div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
@@ -221,6 +277,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <td><code>7tv.io</code>, <code>betterttv.net</code>, <code>frankerfacez.com</code></td>
                 <td>Public custom chat emotes</td>
                 <td>None</td>
+              </tr>
+              <tr>
+                <td><code>api.github.com</code> / <code>github.com</code></td>
+                <td>Optional app update checks &amp; release downloads</td>
+                <td>None (public Releases API)</td>
               </tr>
             </tbody>
           </table>

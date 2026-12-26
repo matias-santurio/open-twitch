@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Clock,
   Compass,
+  Download,
   Heart,
   Layers,
   LogIn,
@@ -24,12 +25,14 @@ import type {
   AuthAccount,
   FollowedChannelsResponse,
   ShieldStats,
+  UpdateInfo,
   WatchHistoryEntry,
 } from './types';
 import { formatViewers } from './utils/format';
 import { BrowseView } from './components/BrowseView';
 import { FollowingView } from './components/FollowingView';
 import { LoginModal } from './components/LoginModal';
+import { UpdateModal } from './components/UpdateModal';
 import { WatchView } from './components/WatchView';
 import { MultistreamView } from './components/MultistreamView';
 import { HistoryView } from './components/HistoryView';
@@ -42,6 +45,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   showChat: true,
   chatFontSize: 13,
   autoResumeVod: true,
+  autoCheckUpdates: true,
 };
 
 interface NavEntry {
@@ -74,7 +78,26 @@ export const App: React.FC = () => {
   const [showOfflineFollowed, setShowOfflineFollowed] = useState(false);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const checkForUpdates = useCallback(async (openIfAvailable = false) => {
+    setCheckingUpdate(true);
+    try {
+      const info = await api.checkForUpdate();
+      setUpdateInfo(info);
+      if (openIfAvailable && info.hasUpdate) {
+        setUpdateModalOpen(true);
+      }
+      return info;
+    } catch {
+      return null;
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, []);
 
   const refreshFollowed = useCallback(async (hasAccount?: boolean) => {
     if (hasAccount === false) {
@@ -100,7 +123,7 @@ export const App: React.FC = () => {
       setSettings(state.settings);
       setHistory(state.history);
       setAccount(state.account);
-      return state.account;
+      return state;
     } catch {
       // Running in pure Vite preview without Tauri runtime
       return null;
@@ -117,11 +140,14 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    refreshPersisted().then((acct) => {
-      if (acct) refreshFollowed(true);
+    refreshPersisted().then((state) => {
+      if (state?.account) refreshFollowed(true);
+      if (state?.settings.autoCheckUpdates !== false) {
+        void checkForUpdates(false);
+      }
     });
     refreshStats();
-  }, [refreshPersisted, refreshFollowed, refreshStats]);
+  }, [refreshPersisted, refreshFollowed, refreshStats, checkForUpdates]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -229,7 +255,11 @@ export const App: React.FC = () => {
       return true;
     }
 
-    // 2. Close login modal or account dropdown
+    // 2. Close modals or account dropdown
+    if (updateModalOpen) {
+      setUpdateModalOpen(false);
+      return true;
+    }
     if (loginModalOpen) {
       setLoginModalOpen(false);
       return true;
@@ -275,7 +305,7 @@ export const App: React.FC = () => {
 
     // At root Browse with nothing open — let OS handle back (exit app)
     return false;
-  }, [loginModalOpen, accountMenuOpen, sidebarCollapsed, view, activeSearch, selectedCategory]);
+  }, [updateModalOpen, loginModalOpen, accountMenuOpen, sidebarCollapsed, view, activeSearch, selectedCategory]);
 
   const handleBackRef = useRef(handleBack);
   handleBackRef.current = handleBack;
@@ -374,6 +404,17 @@ export const App: React.FC = () => {
         </form>
 
         <div className="topbar-right">
+          {updateInfo?.hasUpdate && (
+            <button
+              className="update-pill"
+              onClick={() => setUpdateModalOpen(true)}
+              title={`Update to OpenTwitch v${updateInfo.latestVersion}`}
+            >
+              <Download size={13} />
+              <span>v{updateInfo.latestVersion}</span>
+            </button>
+          )}
+
           <button
             className="shield-pill"
             onClick={() => navigateView('settings')}
@@ -725,6 +766,10 @@ export const App: React.FC = () => {
               shieldStats={shieldStats}
               account={account}
               followedLiveCount={followed.live.length}
+              updateInfo={updateInfo}
+              checkingUpdate={checkingUpdate}
+              onCheckUpdate={() => void checkForUpdates(true)}
+              onOpenUpdateModal={() => setUpdateModalOpen(true)}
               onOpenLogin={() => setLoginModalOpen(true)}
               onLogout={handleLogout}
               onSave={async (next) => {
@@ -741,6 +786,13 @@ export const App: React.FC = () => {
         <LoginModal
           onClose={() => setLoginModalOpen(false)}
           onLoggedIn={handleLoggedIn}
+        />
+      )}
+
+      {updateModalOpen && updateInfo?.hasUpdate && (
+        <UpdateModal
+          update={updateInfo}
+          onClose={() => setUpdateModalOpen(false)}
         />
       )}
     </div>

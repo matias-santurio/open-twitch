@@ -65,6 +65,10 @@ pub struct EmoteItem {
     pub zero_width: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -77,6 +81,8 @@ pub struct AppSettings {
     pub show_chat: bool,
     pub chat_font_size: u8,
     pub auto_resume_vod: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for AppSettings {
@@ -88,6 +94,7 @@ impl Default for AppSettings {
             show_chat: true,
             chat_font_size: 13,
             auto_resume_vod: true,
+            auto_check_updates: true,
         }
     }
 }
@@ -230,4 +237,28 @@ pub struct PlaybackTarget {
     pub playlist_url: String,
     pub proxy_port: u16,
     pub mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+    pub release_notes: String,
+    pub published_at: String,
+    pub platform: String,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub asset_size: u64,
+    pub can_install_in_app: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadedUpdate {
+    pub file_path: String,
+    pub platform: String,
+    pub launched: bool,
 }

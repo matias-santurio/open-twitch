@@ -61,6 +61,7 @@ export interface AppSettings {
   showChat: boolean;
   chatFontSize: number;
   autoResumeVod: boolean;
+  autoCheckUpdates: boolean;
 }
 
 export interface WatchHistoryEntry {
@@ -135,6 +136,26 @@ export interface PlaybackTarget {
   playlistUrl: string;
   proxyPort: number;
   mode: string;
+}
+
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  releaseNotes: string;
+  publishedAt: string;
+  platform: 'android' | 'windows' | 'macos' | 'linux' | string;
+  assetName: string | null;
+  assetUrl: string | null;
+  assetSize: number;
+  canInstallInApp: boolean;
+}
+
+export interface DownloadedUpdate {
+  filePath: string;
+  platform: string;
+  launched: boolean;
 }
 
 export type AppView = 'browse' | 'following' | 'watch' | 'multistream' | 'history' | 'settings';

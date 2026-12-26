@@ -38,6 +38,16 @@ const networkSecurityXml = `<?xml version="1.0" encoding="utf-8"?>
 fs.writeFileSync(networkSecurityConfigPath, networkSecurityXml, 'utf8');
 console.log(`[configure-android] Wrote ${networkSecurityConfigPath}`);
 
+// 1b. FileProvider paths strictly for in-app APK updates downloaded into cacheDir/updates/.
+const updaterPathsFile = path.join(xmlDir, 'updater_file_paths.xml');
+const updaterPathsXml = `<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>
+`;
+fs.writeFileSync(updaterPathsFile, updaterPathsXml, 'utf8');
+console.log(`[configure-android] Wrote ${updaterPathsFile}`);
+
 // 2. Patch AndroidManifest.xml to enable networkSecurityConfig, hardwareAccelerated video, and INTERNET permission.
 const manifestPath = path.join(androidMainDir, 'AndroidManifest.xml');
 if (!fs.existsSync(manifestPath)) {
@@ -54,6 +64,13 @@ if (!manifest.includes('android.permission.INTERNET')) {
   );
 }
 
+if (!manifest.includes('android.permission.REQUEST_INSTALL_PACKAGES')) {
+  manifest = manifest.replace(
+    /<manifest([^>]*)>/,
+    '<manifest$1>\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
+  );
+}
+
 manifest = manifest.replace(/<application\b([^>]*)>/, (match, attrs) => {
   let updated = attrs;
   if (!updated.includes('android:networkSecurityConfig=')) {
@@ -64,6 +81,22 @@ manifest = manifest.replace(/<application\b([^>]*)>/, (match, attrs) => {
   }
   return `<application${updated}>`;
 });
+
+if (!manifest.includes('.UpdaterFileProvider')) {
+  manifest = manifest.replace(
+    /<\/application>/,
+    `        <provider
+            android:name=".UpdaterFileProvider"
+            android:authorities="\${applicationId}.updater.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/updater_file_paths" />
+        </provider>
+    </application>`,
+  );
+}
 
 fs.writeFileSync(manifestPath, manifest, 'utf8');
 console.log(`[configure-android] Patched ${manifestPath}`);
@@ -139,6 +172,16 @@ const existingActivity = fs.readFileSync(mainActivityPath, 'utf8');
 const pkgMatch = existingActivity.match(/^package\s+[^\r\n]+/m);
 const packageDecl = pkgMatch ? pkgMatch[0] : 'package org.opentwitch.client';
 
+const updaterProviderPath = path.join(path.dirname(mainActivityPath), 'UpdaterFileProvider.kt');
+const updaterProviderKt = `${packageDecl}
+
+import androidx.core.content.FileProvider
+
+class UpdaterFileProvider : FileProvider()
+`;
+fs.writeFileSync(updaterProviderPath, updaterProviderKt, 'utf8');
+console.log(`[configure-android] Wrote ${updaterProviderPath}`);
+
 const mainActivityKt = `${packageDecl}
 
 import android.content.Intent
@@ -146,13 +189,16 @@ import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.File
 
 class MainActivity : TauriActivity() {
   private var isImmersive = false
@@ -176,6 +222,63 @@ class MainActivity : TauriActivity() {
           startActivity(intent)
         } catch (_: Exception) {
         }
+      }
+    }
+
+    @JavascriptInterface
+    fun installApk(filePath: String): String {
+      return try {
+        val src = File(filePath)
+        if (!src.exists() || !src.isFile) {
+          return "ERROR:Downloaded APK file not found"
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+          runOnUiThread {
+            try {
+              val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName")
+              )
+              settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+              startActivity(settingsIntent)
+            } catch (_: Exception) {
+            }
+          }
+          return "PERMISSION_REQUIRED"
+        }
+
+        val updatesDir = File(cacheDir, "updates")
+        if (!updatesDir.exists()) updatesDir.mkdirs()
+        val targetFile = if (src.canonicalPath.startsWith(updatesDir.canonicalPath)) {
+          src
+        } else {
+          val copied = File(updatesDir, src.name.ifEmpty { "OpenTwitch-update.apk" })
+          src.copyTo(copied, overwrite = true)
+          copied
+        }
+
+        val apkUri = FileProvider.getUriForFile(
+          this@MainActivity,
+          "$packageName.updater.fileprovider",
+          targetFile
+        )
+
+        runOnUiThread {
+          try {
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+              setDataAndType(apkUri, "application/vnd.android.package-archive")
+              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+          } catch (_: Exception) {
+          }
+        }
+        "LAUNCHED"
+      } catch (e: Exception) {
+        val msg = e.message ?: "Failed to launch APK installer"
+        "ERROR:$msg"
       }
     }
   }
