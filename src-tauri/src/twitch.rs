@@ -356,6 +356,247 @@ fn parse_category_node(n: &Value) -> Option<CategoryCard> {
     })
 }
 
+fn generate_ephemeral_hex(len: usize) -> String {
+    let mut rng = rand::thread_rng();
+    (0..len)
+        .map(|_| format!("{:x}", rng.gen_range(0u8..16u8)))
+        .collect()
+}
+
+fn generate_ephemeral_uuid() -> String {
+    format!(
+        "{}-{}-4{}-a{}-{}",
+        generate_ephemeral_hex(8),
+        generate_ephemeral_hex(4),
+        generate_ephemeral_hex(3),
+        generate_ephemeral_hex(3),
+        generate_ephemeral_hex(12),
+    )
+}
+
+pub(crate) fn extract_language_enums(accept_language: &str) -> Vec<String> {
+    const ALLOWED: &[&str] = &[
+        "EN", "ES", "PT", "FR", "DE", "IT", "RU", "JA", "KO", "ZH", "PL", "TR", "NL", "SV", "NO",
+        "DA", "FI", "CS", "HU", "RO", "UK", "TH", "VI", "ID", "AR", "EL", "BG", "SK", "HR", "CA",
+    ];
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for entry in accept_language.split(',') {
+        let tag = entry.split(';').next().unwrap_or("").trim();
+        let primary = tag.split(['-', '_']).next().unwrap_or("").to_uppercase();
+        if ALLOWED.contains(&primary.as_str()) && seen.insert(primary.clone()) {
+            out.push(primary);
+            if out.len() >= 2 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+async fn gql_rec_request(
+    client: &Client,
+    access_token: Option<&str>,
+    accept_language: &str,
+    device_id: &str,
+    payload: Value,
+) -> Result<Value, String> {
+    let mut req = client
+        .post(TWITCH_GQL_URL)
+        .header("X-Device-ID", device_id)
+        .header("Content-Type", "application/json");
+
+    if !accept_language.trim().is_empty() {
+        req = req.header("Accept-Language", accept_language.trim());
+    }
+
+    if let Some(tok) = access_token {
+        req = req
+            .header("Client-Id", TWITCH_AUTH_CLIENT_ID)
+            .header("Authorization", format!("OAuth {}", tok));
+    } else {
+        req = req.header("Client-Id", TWITCH_CLIENT_ID);
+    }
+
+    let resp = req
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Network error contacting Twitch GQL: {e}"))?;
+
+    if resp.status().as_u16() == 401 {
+        return Err("UNAUTHORIZED".to_string());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("Twitch GQL returned HTTP {}", resp.status()));
+    }
+
+    resp.json::<Value>()
+        .await
+        .map_err(|e| format!("Failed to parse Twitch GQL JSON: {e}"))
+}
+
+pub(crate) fn parse_personal_section_channels(v: &Value) -> Vec<StreamCard> {
+    let sections = match v.pointer("/data/personalSections").and_then(|s| s.as_array()) {
+        Some(arr) => arr,
+        None => return Vec::new(),
+    };
+
+    let mut out = Vec::new();
+    for section in sections {
+        let items = match section.get("items").and_then(|i| i.as_array()) {
+            Some(arr) => arr,
+            None => continue,
+        };
+        for item in items {
+            let Some(user) = item.get("user") else {
+                continue;
+            };
+            let Some(stream) = user.get("stream").filter(|s| !s.is_null()) else {
+                continue;
+            };
+            let Some(login) = user.get("login").and_then(|s| s.as_str()) else {
+                continue;
+            };
+            let display_name = user
+                .get("displayName")
+                .and_then(|s| s.as_str())
+                .unwrap_or(login)
+                .to_string();
+            let broadcaster_id = user
+                .get("id")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            let avatar_url = user
+                .get("profileImageURL")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            let title = stream
+                .get("title")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            let game_name = stream
+                .get("game")
+                .and_then(|g| g.get("displayName").or_else(|| g.get("name")))
+                .and_then(|s| s.as_str())
+                .unwrap_or("Just Chatting")
+                .to_string();
+            let viewer_count = stream
+                .get("viewersCount")
+                .and_then(|n| n.as_u64())
+                .unwrap_or(0);
+            let raw_thumb = stream
+                .get("previewImageURL")
+                .and_then(|s| s.as_str())
+                .unwrap_or("");
+            let thumbnail_url = if raw_thumb.is_empty() {
+                format!(
+                    "https://static-cdn.jtvnw.net/previews-ttv/live_user_{}-640x360.jpg",
+                    login.to_lowercase()
+                )
+            } else {
+                format_thumb(raw_thumb, 640, 360)
+            };
+            let started_at = stream
+                .get("createdAt")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            let tags = stream
+                .get("freeformTags")
+                .and_then(|a| a.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
+                        .take(4)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            out.push(StreamCard {
+                broadcaster_id,
+                login: login.to_string(),
+                display_name,
+                title,
+                game_name,
+                viewer_count,
+                thumbnail_url,
+                avatar_url,
+                started_at,
+                is_live: true,
+                tags,
+            });
+        }
+    }
+    out
+}
+
+pub(crate) fn parse_shelves_recommendations(v: &Value) -> (Vec<StreamCard>, Vec<CategoryCard>) {
+    let edges = match v.pointer("/data/shelves/edges").and_then(|e| e.as_array()) {
+        Some(arr) => arr,
+        None => return (Vec::new(), Vec::new()),
+    };
+
+    let mut primary_streams: Vec<StreamCard> = Vec::new();
+    let mut secondary_streams: Vec<StreamCard> = Vec::new();
+    let mut primary_categories: Vec<CategoryCard> = Vec::new();
+    let mut secondary_categories: Vec<CategoryCard> = Vec::new();
+
+    for edge in edges {
+        let Some(node) = edge.get("node") else {
+            continue;
+        };
+        let shelf_id = node
+            .get("id")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let Some(content_edges) = node.pointer("/content/edges").and_then(|e| e.as_array()) else {
+            continue;
+        };
+
+        let is_primary_stream_shelf =
+            shelf_id.contains("you-may-like") || shelf_id.contains("recommended");
+        let is_primary_game_shelf = shelf_id.contains("games-for-you")
+            || shelf_id.contains("categories")
+            || shelf_id.contains("top-games");
+
+        for ce in content_edges {
+            let Some(item) = ce.get("node") else {
+                continue;
+            };
+            let typename = item
+                .get("__typename")
+                .and_then(|s| s.as_str())
+                .unwrap_or("");
+            if typename == "Stream" {
+                if let Some(stream) = parse_stream_node(item) {
+                    if is_primary_stream_shelf {
+                        primary_streams.push(stream);
+                    } else {
+                        secondary_streams.push(stream);
+                    }
+                }
+            } else if typename == "Game" {
+                if let Some(cat) = parse_category_node(item) {
+                    if is_primary_game_shelf {
+                        primary_categories.push(cat);
+                    } else {
+                        secondary_categories.push(cat);
+                    }
+                }
+            }
+        }
+    }
+
+    primary_streams.extend(secondary_streams);
+    primary_categories.extend(secondary_categories);
+    (primary_streams, primary_categories)
+}
+
 pub(crate) fn merge_recommended_channels(
     preferred_streams: Vec<StreamCard>,
     top_streams: Vec<StreamCard>,
@@ -371,24 +612,7 @@ pub(crate) fn merge_recommended_channels(
     let mut seen: HashSet<String> = HashSet::new();
     let mut result: Vec<StreamCard> = Vec::new();
 
-    // Prioritize up to half of the initial slots from preferred games so recommendations
-    // reflect the user's interests while still showing popular live streams.
-    let preferred_cap = (limit / 2).max(4);
-    let mut preferred_added = 0usize;
-
-    for stream in preferred_streams {
-        if result.len() >= limit || preferred_added >= preferred_cap {
-            break;
-        }
-        let key = stream.login.to_lowercase();
-        if !stream.is_live || excluded.contains(&key) || !seen.insert(key) {
-            continue;
-        }
-        result.push(stream);
-        preferred_added += 1;
-    }
-
-    for stream in top_streams {
+    for stream in preferred_streams.into_iter().chain(top_streams.into_iter()) {
         if result.len() >= limit {
             break;
         }
@@ -445,6 +669,12 @@ pub(crate) fn merge_recommended_categories(
         }
     }
 
+    for cat in preferred_fetched {
+        if cat.viewers_count > 0 {
+            push_unique(cat);
+        }
+    }
+
     for cat in top_categories {
         if cat.viewers_count > 0 {
             push_unique(cat);
@@ -454,108 +684,319 @@ pub(crate) fn merge_recommended_categories(
     result
 }
 
-/// Fetches anonymous recommended live channels and categories for the sidebar.
-/// Personalizes ordering strictly on-device using local preferred game names (never sends OAuth tokens).
-pub async fn fetch_sidebar_recommendations(
+async fn fetch_sidebar_recommendations_once(
     client: &Client,
+    access_token: Option<&str>,
+    accept_language: &str,
     preferred_games: &[String],
     exclude_logins: &[String],
-    channels_limit: u32,
-    categories_limit: u32,
+    ch_limit: usize,
+    cat_limit: usize,
 ) -> Result<SidebarRecommendations, String> {
-    let ch_limit = channels_limit.clamp(6, 30) as usize;
-    let cat_limit = categories_limit.clamp(6, 30) as usize;
+    let device_id = generate_ephemeral_hex(32);
+    let request_id = generate_ephemeral_uuid();
+    let lang_enums = extract_language_enums(accept_language);
 
-    let mut clean_games: Vec<String> = Vec::new();
-    let mut seen_games: HashSet<String> = HashSet::new();
-    for g in preferred_games {
-        let trimmed = g.trim();
-        if trimmed.is_empty() {
-            continue;
+    let personal_query = r#"
+        query SideNavRecommendedChannels {
+            personalSections(
+                input: {
+                    sectionInputs: [RECOMMENDED_SECTION]
+                    recommendationContext: { platform: "web", clientApp: "twilight" }
+                }
+            ) {
+                type
+                items {
+                    ... on PersonalSectionChannel {
+                        user {
+                            id
+                            login
+                            displayName
+                            profileImageURL(width: 70)
+                            stream {
+                                id
+                                title
+                                viewersCount
+                                createdAt
+                                previewImageURL(width: 640, height: 360)
+                                game { displayName name }
+                                freeformTags { name }
+                            }
+                        }
+                    }
+                }
+            }
         }
-        if seen_games.insert(trimmed.to_lowercase()) {
-            clean_games.push(trimmed.to_string());
-        }
-        if clean_games.len() >= 3 {
-            break;
-        }
-    }
+    "#;
 
-    let g0 = clean_games.first().cloned();
-    let g1 = clean_games.get(1).cloned();
-    let g2 = clean_games.get(2).cloned();
-    let g0_streams = g0.clone();
-    let g1_streams = g1.clone();
+    let shelves_query = r#"
+        query HomeRecommendedShelves($requestID: ID!) {
+            shelves(
+                first: 6
+                platform: "web"
+                requestID: $requestID
+                context: { platform: "web", clientApp: "twilight", location: "HOME" }
+            ) {
+                edges {
+                    node {
+                        id
+                        content {
+                            edges {
+                                node {
+                                    __typename
+                                    ... on Stream {
+                                        id
+                                        title
+                                        viewersCount
+                                        createdAt
+                                        previewImageURL(width: 640, height: 360)
+                                        game { displayName name }
+                                        freeformTags { name }
+                                        broadcaster {
+                                            id
+                                            login
+                                            displayName
+                                            profileImageURL(width: 70)
+                                        }
+                                    }
+                                    ... on Game {
+                                        id
+                                        name
+                                        displayName
+                                        viewersCount
+                                        boxArtURL(width: 285, height: 380)
+                                        tags(tagType: CONTENT) {
+                                            localizedName
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    "#;
 
-    let (top_streams_res, top_cats_res, pref_s0, pref_s1, pref_c0, pref_c1, pref_c2) = tokio::join!(
-        fetch_top_streams(client, (ch_limit as u32 + 12).min(40), None),
-        fetch_top_categories(client, (cat_limit as u32 + 6).min(36)),
-        async {
-            if let Some(game) = g0_streams {
-                fetch_top_streams(client, 6, Some(game)).await.unwrap_or_default()
-            } else {
-                Vec::new()
+    let games_query = r#"
+        query RecommendedCategories($first: Int!) {
+            games(
+                first: $first
+                options: {
+                    sort: RELEVANCE
+                    recommendationsContext: { platform: "web", clientApp: "twilight" }
+                }
+            ) {
+                edges {
+                    node {
+                        id
+                        name
+                        displayName
+                        viewersCount
+                        boxArtURL(width: 285, height: 380)
+                        tags(tagType: CONTENT) {
+                            localizedName
+                        }
+                    }
+                }
             }
-        },
-        async {
-            if let Some(game) = g1_streams {
-                fetch_top_streams(client, 6, Some(game)).await.unwrap_or_default()
-            } else {
-                Vec::new()
-            }
-        },
-        async {
-            if let Some(game) = g0 {
-                fetch_category_by_name(client, &game).await.ok().flatten()
-            } else {
-                None
-            }
-        },
-        async {
-            if let Some(game) = g1 {
-                fetch_category_by_name(client, &game).await.ok().flatten()
-            } else {
-                None
-            }
-        },
-        async {
-            if let Some(game) = g2 {
-                fetch_category_by_name(client, &game).await.ok().flatten()
-            } else {
-                None
-            }
-        },
+        }
+    "#;
+
+    // When signed out, filter fallback relevance streams to the user's OS/browser language(s)
+    // so "Show more" never falls back to unrelated foreign-language global streams.
+    let lang_clause = if access_token.is_none() && !lang_enums.is_empty() {
+        format!(", broadcasterLanguages: [{}]", lang_enums.join(", "))
+    } else {
+        String::new()
+    };
+    let streams_query = format!(
+        r#"
+        query RecommendedFallbackStreams($first: Int!) {{
+            streams(
+                first: $first
+                options: {{
+                    sort: RELEVANCE
+                    recommendationsContext: {{ platform: "web", clientApp: "twilight" }}
+                    {lang_clause}
+                }}
+            ) {{
+                edges {{
+                    node {{
+                        id
+                        title
+                        viewersCount
+                        createdAt
+                        previewImageURL(width: 640, height: 360)
+                        game {{ displayName name }}
+                        freeformTags {{ name }}
+                        broadcaster {{
+                            id
+                            login
+                            displayName
+                            profileImageURL(width: 70)
+                        }}
+                    }}
+                }}
+            }}
+        }}
+        "#
     );
 
-    let top_streams = top_streams_res?;
-    let top_cats = top_cats_res?;
+    let (personal_res, shelves_res, games_res, streams_res) = tokio::join!(
+        gql_rec_request(
+            client,
+            access_token,
+            accept_language,
+            &device_id,
+            json!({ "query": personal_query }),
+        ),
+        gql_rec_request(
+            client,
+            access_token,
+            accept_language,
+            &device_id,
+            json!({ "query": shelves_query, "variables": { "requestID": request_id } }),
+        ),
+        gql_rec_request(
+            client,
+            access_token,
+            accept_language,
+            &device_id,
+            json!({ "query": games_query, "variables": { "first": (cat_limit as u32 + 8).min(36) } }),
+        ),
+        gql_rec_request(
+            client,
+            access_token,
+            accept_language,
+            &device_id,
+            json!({ "query": streams_query, "variables": { "first": (ch_limit as u32 + 12).min(36) } }),
+        ),
+    );
 
-    // Interleave preferred game streams so no single game dominates all preferred slots
-    let mut preferred_streams = Vec::new();
-    let max_pref = pref_s0.len().max(pref_s1.len());
-    for i in 0..max_pref {
-        if let Some(s) = pref_s0.get(i) {
-            preferred_streams.push(s.clone());
-        }
-        if let Some(s) = pref_s1.get(i) {
-            preferred_streams.push(s.clone());
-        }
+    if matches!(personal_res, Err(ref e) if e == "UNAUTHORIZED")
+        || matches!(shelves_res, Err(ref e) if e == "UNAUTHORIZED")
+    {
+        return Err("UNAUTHORIZED".to_string());
     }
 
-    let preferred_cats: Vec<CategoryCard> = [pref_c0, pref_c1, pref_c2]
-        .into_iter()
-        .flatten()
+    let personal_channels = personal_res
+        .as_ref()
+        .map(parse_personal_section_channels)
+        .unwrap_or_default();
+
+    let (shelf_streams, shelf_categories) = shelves_res
+        .as_ref()
+        .map(parse_shelves_recommendations)
+        .unwrap_or_default();
+
+    let fallback_streams: Vec<StreamCard> = streams_res
+        .ok()
+        .and_then(|v| v.pointer("/data/streams/edges").and_then(|e| e.as_array()).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| e.get("node").and_then(parse_stream_node))
         .collect();
 
+    let relevance_categories: Vec<CategoryCard> = games_res
+        .ok()
+        .and_then(|v| v.pointer("/data/games/edges").and_then(|e| e.as_array()).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| e.get("node").and_then(parse_category_node))
+        .collect();
+
+    let mut primary_channels = personal_channels;
+    primary_channels.extend(shelf_streams);
+
     let channels =
-        merge_recommended_channels(preferred_streams, top_streams, exclude_logins, ch_limit);
-    let categories =
-        merge_recommended_categories(&clean_games, preferred_cats, top_cats, cat_limit);
+        merge_recommended_channels(primary_channels, fallback_streams, exclude_logins, ch_limit);
+
+    // When signed in, Twitch's own `shelves` + `games(sort: RELEVANCE)` already reflect the
+    // user's exact account recommendations; keep that native order first!
+    let preferred_for_merge: &[String] = if access_token.is_some() {
+        &[]
+    } else {
+        preferred_games
+    };
+    let categories = merge_recommended_categories(
+        preferred_for_merge,
+        shelf_categories,
+        relevance_categories,
+        cat_limit,
+    );
 
     Ok(SidebarRecommendations {
         channels,
         categories,
     })
+}
+
+/// Fetches Twitch's own sidebar recommended live channels and categories.
+/// Uses the signed-in user's OAuth token when available so recommendations match twitch.tv
+/// (strictly for Twitch GQL metadata — never sent to HLS playback or proxy endpoints).
+pub async fn fetch_sidebar_recommendations(
+    client: &Client,
+    auth: Option<&TwitchAuth>,
+    accept_language: &str,
+    preferred_games: &[String],
+    exclude_logins: &[String],
+    channels_limit: u32,
+    categories_limit: u32,
+) -> Result<(SidebarRecommendations, Option<TwitchAuth>), String> {
+    let ch_limit = channels_limit.clamp(6, 30) as usize;
+    let cat_limit = categories_limit.clamp(6, 30) as usize;
+    let lang = if accept_language.trim().is_empty() {
+        "en-US,en;q=0.9"
+    } else {
+        accept_language.trim()
+    };
+
+    if let Some(a) = auth {
+        match fetch_sidebar_recommendations_once(
+            client,
+            Some(&a.access_token),
+            lang,
+            preferred_games,
+            exclude_logins,
+            ch_limit,
+            cat_limit,
+        )
+        .await
+        {
+            Ok(res) => return Ok((res, None)),
+            Err(ref e) if e == "UNAUTHORIZED" => {
+                if let Ok(refreshed) = refresh_auth_token(client, a).await {
+                    if let Ok(res) = fetch_sidebar_recommendations_once(
+                        client,
+                        Some(&refreshed.access_token),
+                        lang,
+                        preferred_games,
+                        exclude_logins,
+                        ch_limit,
+                        cat_limit,
+                    )
+                    .await
+                    {
+                        return Ok((res, Some(refreshed)));
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    let res = fetch_sidebar_recommendations_once(
+        client,
+        None,
+        lang,
+        preferred_games,
+        exclude_logins,
+        ch_limit,
+        cat_limit,
+    )
+    .await?;
+    Ok((res, None))
 }
 
 fn expand_category_alias(term: &str) -> Option<&'static str> {
@@ -3163,6 +3604,95 @@ mod unit_tests {
         );
         let names: Vec<&str> = merged.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["SMITE", "Deadlock", "Just Chatting"]);
+    }
+
+    #[test]
+    fn extracts_valid_twitch_language_enums_from_accept_language() {
+        assert_eq!(
+            extract_language_enums("es-AR,es;q=0.9,en-US;q=0.8"),
+            vec!["ES".to_string(), "EN".to_string()]
+        );
+        assert_eq!(
+            extract_language_enums("xx-ZZ, pt-BR;q=0.7"),
+            vec!["PT".to_string()]
+        );
+        assert!(extract_language_enums("").is_empty());
+    }
+
+    #[test]
+    fn parses_personal_section_and_shelf_recommendations() {
+        let ps = json!({
+            "data": {
+                "personalSections": [{
+                    "type": "RECOMMENDED_SECTION",
+                    "items": [{
+                        "user": {
+                            "id": "42",
+                            "login": "mictia00",
+                            "displayName": "Mictia00",
+                            "profileImageURL": "https://img/a.png",
+                            "stream": {
+                                "title": "Charlando",
+                                "viewersCount": 1200,
+                                "game": { "displayName": "Just Chatting" }
+                            }
+                        }
+                    }]
+                }]
+            }
+        });
+        let ch = parse_personal_section_channels(&ps);
+        assert_eq!(ch.len(), 1);
+        assert_eq!(ch[0].login, "mictia00");
+        assert_eq!(ch[0].viewer_count, 1200);
+
+        let shelves = json!({
+            "data": {
+                "shelves": {
+                    "edges": [
+                        {
+                            "node": {
+                                "id": "provider-top-live-channels-you-may-like-1",
+                                "content": {
+                                    "edges": [{
+                                        "node": {
+                                            "__typename": "Stream",
+                                            "title": "Live",
+                                            "viewersCount": 500,
+                                            "game": { "displayName": "SMITE" },
+                                            "broadcaster": { "id": "1", "login": "brenkpop", "displayName": "brenkpop" }
+                                        }
+                                    }]
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "id": "provider-top-games-for-you-1",
+                                "content": {
+                                    "edges": [{
+                                        "node": {
+                                            "__typename": "Game",
+                                            "id": "99",
+                                            "name": "SMITE",
+                                            "displayName": "SMITE",
+                                            "viewersCount": 68,
+                                            "tags": [{ "localizedName": "RPG" }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+        let (streams, cats) = parse_shelves_recommendations(&shelves);
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].login, "brenkpop");
+        assert_eq!(cats.len(), 1);
+        assert_eq!(cats[0].name, "SMITE");
+        assert_eq!(cats[0].tags, vec!["RPG".to_string()]);
     }
 
     #[test]

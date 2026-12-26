@@ -39,12 +39,14 @@ export const api = {
     excludeLogins: string[] = [],
     channelsLimit = 18,
     categoriesLimit = 18,
+    acceptLanguage?: string,
   ) =>
     invoke<SidebarRecommendations>('get_sidebar_recommendations', {
       preferredGames,
       excludeLogins,
       channelsLimit,
       categoriesLimit,
+      acceptLanguage: acceptLanguage || null,
     }),
 
   searchChannels: (query: string) =>

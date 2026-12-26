@@ -54,17 +54,34 @@ async fn get_sidebar_recommendations(
     exclude_logins: Option<Vec<String>>,
     channels_limit: Option<u32>,
     categories_limit: Option<u32>,
+    accept_language: Option<String>,
 ) -> Result<SidebarRecommendations, String> {
+    let auth = {
+        let guard = state.persisted.read().await;
+        guard.auth.clone()
+    };
     let games = preferred_games.unwrap_or_default();
     let excluded = exclude_logins.unwrap_or_default();
-    twitch::fetch_sidebar_recommendations(
+    let lang = accept_language.unwrap_or_default();
+    let (recs, refreshed_auth) = twitch::fetch_sidebar_recommendations(
         &state.client,
+        auth.as_ref(),
+        &lang,
         &games,
         &excluded,
         channels_limit.unwrap_or(18),
         categories_limit.unwrap_or(18),
     )
-    .await
+    .await?;
+    if let Some(updated) = refreshed_auth {
+        let snapshot = {
+            let mut guard = state.persisted.write().await;
+            guard.auth = Some(updated);
+            guard.clone()
+        };
+        let _ = storage::save_state(&state.data_dir, &snapshot);
+    }
+    Ok(recs)
 }
 
 #[tauri::command]

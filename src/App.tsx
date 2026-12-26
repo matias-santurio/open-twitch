@@ -159,9 +159,21 @@ export const App: React.FC = () => {
     const reqId = ++recsRequestIdRef.current;
     const preferredGames = collectPreferredGames(followedLiveList, 3);
     const excludedLogins = collectExcludedLogins(followedLiveList);
+    const acceptLanguage =
+      typeof navigator !== 'undefined'
+        ? (navigator.languages && navigator.languages.length > 0
+            ? navigator.languages.join(',')
+            : navigator.language || '')
+        : '';
     setRecsLoading(true);
     try {
-      const res = await api.getSidebarRecommendations(preferredGames, excludedLogins, 18, 18);
+      const res = await api.getSidebarRecommendations(
+        preferredGames,
+        excludedLogins,
+        18,
+        18,
+        acceptLanguage,
+      );
       if (reqId !== recsRequestIdRef.current) return;
       setRecommendedChannels(res.channels);
       setRecommendedCategories(res.categories);
@@ -189,7 +201,7 @@ export const App: React.FC = () => {
       refreshRecommendations(followed.live);
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [followed.live, refreshRecommendations]);
+  }, [account?.userId, followed.live, refreshRecommendations]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
