@@ -100,6 +100,11 @@ async fn poll_twitch_login(
                 message: None,
             })
         }
+        Err(err) if err.starts_with("NETWORK_ERROR:") => Ok(DeviceAuthPollResult {
+            status: "network_error".to_string(),
+            account: None,
+            message: Some(err.trim_start_matches("NETWORK_ERROR:").trim().to_string()),
+        }),
         Err(err) => Ok(DeviceAuthPollResult {
             status: "error".to_string(),
             account: None,

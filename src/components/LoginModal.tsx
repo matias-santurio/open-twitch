@@ -11,10 +11,16 @@ interface LoginModalProps {
 export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onLoggedIn }) => {
   const [session, setSession] = useState<DeviceAuthStart | null>(null);
   const [status, setStatus] = useState<'loading' | 'waiting' | 'expired' | 'error'>('loading');
+  const [statusNote, setStatusNote] = useState<string>('Waiting for Twitch authorization...');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [checkingNow, setCheckingNow] = useState(false);
   const [copied, setCopied] = useState(false);
+
   const pollTimerRef = useRef<number | null>(null);
+  const deviceCodeRef = useRef<string | null>(null);
   const intervalMsRef = useRef<number>(5000);
+  const inFlightRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -23,68 +29,143 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onLoggedIn }) =
     }
   }, []);
 
+  const scheduleNextPoll = useCallback(
+    (delayMs: number, runPoll: () => void) => {
+      stopPolling();
+      pollTimerRef.current = window.setTimeout(runPoll, delayMs);
+    },
+    [stopPolling],
+  );
+
+  const pollOnce = useCallback(
+    async (manual = false) => {
+      const deviceCode = deviceCodeRef.current;
+      if (!deviceCode || !mountedRef.current) return;
+
+      // On Android, background apps have network access paused by the OS.
+      // Don't fail the session while hidden — wait until the user returns.
+      if (!manual && document.hidden) {
+        scheduleNextPoll(intervalMsRef.current, () => {
+          void pollOnce(false);
+        });
+        return;
+      }
+
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      if (manual) setCheckingNow(true);
+
+      try {
+        const res = await api.pollTwitchLogin(deviceCode);
+        if (!mountedRef.current || deviceCodeRef.current !== deviceCode) return;
+
+        if (res.status === 'authorized' && res.account) {
+          stopPolling();
+          deviceCodeRef.current = null;
+          onLoggedIn(res.account);
+          return;
+        }
+        if (res.status === 'expired') {
+          stopPolling();
+          deviceCodeRef.current = null;
+          setStatus('expired');
+          setErrorMsg(
+            res.message || 'Activation code expired. Generate a new code to try again.',
+          );
+          return;
+        }
+        if (res.status === 'error') {
+          stopPolling();
+          deviceCodeRef.current = null;
+          setStatus('error');
+          setErrorMsg(res.message || 'Authentication failed.');
+          return;
+        }
+        if (res.status === 'network_error') {
+          // Keep the same device code alive and retry cleanly when online/foregrounded
+          setStatusNote('Reconnecting to Twitch...');
+          scheduleNextPoll(2500, () => {
+            void pollOnce(false);
+          });
+          return;
+        }
+        if (res.status === 'slow_down') {
+          intervalMsRef.current = Math.min(intervalMsRef.current + 2000, 12000);
+        }
+
+        setStatusNote('Waiting for Twitch authorization...');
+        scheduleNextPoll(intervalMsRef.current, () => {
+          void pollOnce(false);
+        });
+      } catch {
+        if (!mountedRef.current || deviceCodeRef.current !== deviceCode) return;
+        // Transient error (e.g. Android resumed from background) — keep polling with same code
+        setStatusNote('Reconnecting to Twitch...');
+        scheduleNextPoll(2500, () => {
+          void pollOnce(false);
+        });
+      } finally {
+        inFlightRef.current = false;
+        if (mountedRef.current && manual) setCheckingNow(false);
+      }
+    },
+    [onLoggedIn, scheduleNextPoll, stopPolling],
+  );
+
   const beginFlow = useCallback(async () => {
     stopPolling();
+    deviceCodeRef.current = null;
     setStatus('loading');
+    setStatusNote('Waiting for Twitch authorization...');
     setErrorMsg(null);
     setSession(null);
 
     try {
       const started = await api.startTwitchLogin();
+      if (!mountedRef.current) return;
+      deviceCodeRef.current = started.deviceCode;
       setSession(started);
       setStatus('waiting');
       intervalMsRef.current = Math.max(started.interval || 5, 3) * 1000;
-
-      const schedulePoll = (deviceCode: string) => {
-        pollTimerRef.current = window.setTimeout(async () => {
-          try {
-            const res = await api.pollTwitchLogin(deviceCode);
-            if (res.status === 'authorized' && res.account) {
-              stopPolling();
-              onLoggedIn(res.account);
-              return;
-            }
-            if (res.status === 'expired') {
-              stopPolling();
-              setStatus('expired');
-              setErrorMsg(res.message || 'Activation code expired. Generate a new code to try again.');
-              return;
-            }
-            if (res.status === 'error') {
-              stopPolling();
-              setStatus('error');
-              setErrorMsg(res.message || 'Authentication failed.');
-              return;
-            }
-            if (res.status === 'slow_down') {
-              intervalMsRef.current = Math.min(intervalMsRef.current + 2000, 12000);
-            }
-            schedulePoll(deviceCode);
-          } catch (err) {
-            setStatus('error');
-            setErrorMsg(String(err));
-          }
-        }, intervalMsRef.current);
-      };
-
-      schedulePoll(started.deviceCode);
+      scheduleNextPoll(intervalMsRef.current, () => {
+        void pollOnce(false);
+      });
     } catch (err) {
+      if (!mountedRef.current) return;
       setStatus('error');
       setErrorMsg(String(err));
     }
-  }, [onLoggedIn, stopPolling]);
+  }, [pollOnce, scheduleNextPoll, stopPolling]);
 
   useEffect(() => {
+    mountedRef.current = true;
     beginFlow();
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
+    const onForeground = () => {
+      if (!document.hidden && deviceCodeRef.current) {
+        stopPolling();
+        // Slight delay lets Android restore network interfaces after app switch
+        scheduleNextPoll(350, () => {
+          void pollOnce(false);
+        });
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('visibilitychange', onForeground);
+    window.addEventListener('focus', onForeground);
     return () => {
+      mountedRef.current = false;
+      deviceCodeRef.current = null;
       stopPolling();
       window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('visibilitychange', onForeground);
+      window.removeEventListener('focus', onForeground);
     };
-  }, [beginFlow, onClose, stopPolling]);
+  }, [beginFlow, onClose, pollOnce, scheduleNextPoll, stopPolling]);
 
   const handleCopy = async () => {
     if (!session) return;
@@ -93,7 +174,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onLoggedIn }) =
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Fallback for restricted clipboard contexts
       setCopied(false);
     }
   };
@@ -145,13 +225,22 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onLoggedIn }) =
                 {copied ? 'Copied!' : 'Copy Code'}
               </button>
             </div>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', textAlign: 'center' }}>
-              Or visit <code style={{ color: 'var(--text-primary)' }}>twitch.tv/activate</code> on any device and enter the code above.
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', textAlign: 'center', lineHeight: 1.45 }}>
+              After tapping <strong>Authorize</strong> on Twitch, switch back here (ignore any blank
+              Twitch app redirect) — sign-in finishes automatically.
             </div>
             <div className="device-auth-waiting">
               <div className="spinner" style={{ width: 16, height: 16, borderWidth: 2 }} />
-              <span>Waiting for Twitch authorization...</span>
+              <span>{statusNote}</span>
             </div>
+            <button
+              className="btn-secondary"
+              style={{ fontSize: 12, padding: '5px 10px' }}
+              onClick={() => void pollOnce(true)}
+              disabled={checkingNow}
+            >
+              <RefreshCw size={12} /> {checkingNow ? 'Checking...' : "I've authorized — Check now"}
+            </button>
           </div>
         )}
 

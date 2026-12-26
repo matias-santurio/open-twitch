@@ -92,7 +92,7 @@ export interface DeviceAuthStart {
 }
 
 export interface DeviceAuthPollResult {
-  status: 'pending' | 'authorized' | 'slow_down' | 'expired' | 'error' | string;
+  status: 'pending' | 'authorized' | 'slow_down' | 'expired' | 'network_error' | 'error' | string;
   account: AuthAccount | null;
   message: string | null;
 }

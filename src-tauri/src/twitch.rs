@@ -1412,23 +1412,44 @@ pub async fn poll_device_auth(
     client: &Client,
     device_code: &str,
 ) -> Result<DevicePollOutcome, String> {
-    let resp = client
-        .post(TWITCH_OAUTH_TOKEN_URL)
-        .form(&[
-            ("client_id", TWITCH_AUTH_CLIENT_ID),
-            ("scopes", TWITCH_AUTH_SCOPES),
-            ("device_code", device_code),
-            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-        ])
-        .send()
-        .await
-        .map_err(|e| format!("Network error polling Twitch login: {e}"))?;
+    let mut last_err = String::new();
+    let mut resp_opt = None;
+
+    // Retry once on transient transport errors (common on Android right after returning from background)
+    // and disable keep-alive reuse so we never hit a half-closed socket.
+    for attempt in 0..2 {
+        match client
+            .post(TWITCH_OAUTH_TOKEN_URL)
+            .header(reqwest::header::CONNECTION, "close")
+            .form(&[
+                ("client_id", TWITCH_AUTH_CLIENT_ID),
+                ("scopes", TWITCH_AUTH_SCOPES),
+                ("device_code", device_code),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ])
+            .send()
+            .await
+        {
+            Ok(r) => {
+                resp_opt = Some(r);
+                break;
+            }
+            Err(e) => {
+                last_err = format!("NETWORK_ERROR: {e}");
+                if attempt == 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                }
+            }
+        }
+    }
+
+    let resp = resp_opt.ok_or(last_err)?;
 
     let status = resp.status();
     let v: Value = resp
         .json()
         .await
-        .map_err(|e| format!("Failed to parse Twitch token response: {e}"))?;
+        .map_err(|e| format!("NETWORK_ERROR: Failed to parse Twitch token response: {e}"))?;
 
     if !status.is_success() {
         let msg = v
