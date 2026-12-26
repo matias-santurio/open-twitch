@@ -69,7 +69,9 @@ fs.writeFileSync(manifestPath, manifest, 'utf8');
 console.log(`[configure-android] Patched ${manifestPath}`);
 
 // 3. Apply dark status/navigation bar colors if values/themes.xml exists.
-const themesPath = path.join(androidMainDir, 'res', 'values', 'themes.xml');
+const valuesDir = path.join(androidMainDir, 'res', 'values');
+fs.mkdirSync(valuesDir, { recursive: true });
+const themesPath = path.join(valuesDir, 'themes.xml');
 if (fs.existsSync(themesPath)) {
   let themes = fs.readFileSync(themesPath, 'utf8');
   if (!themes.includes('android:statusBarColor')) {
@@ -82,6 +84,28 @@ if (fs.existsSync(themesPath)) {
     fs.writeFileSync(themesPath, themes, 'utf8');
     console.log(`[configure-android] Updated dark system bars in ${themesPath}`);
   }
+}
+
+// 3b. Sync custom Android launcher icons from src-tauri/icons/android and set dark adaptive background.
+const androidIconsSrc = path.join(repoRoot, 'src-tauri', 'icons', 'android');
+if (fs.existsSync(androidIconsSrc)) {
+  const resDir = path.join(androidMainDir, 'res');
+  for (const entry of fs.readdirSync(androidIconsSrc, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith('mipmap-')) continue;
+    const srcSub = path.join(androidIconsSrc, entry.name);
+    const dstSub = path.join(resDir, entry.name);
+    fs.mkdirSync(dstSub, { recursive: true });
+    for (const file of fs.readdirSync(srcSub)) {
+      fs.copyFileSync(path.join(srcSub, file), path.join(dstSub, file));
+    }
+  }
+  const bgColorXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#0E0E11</color>
+</resources>
+`;
+  fs.writeFileSync(path.join(valuesDir, 'ic_launcher_background.xml'), bgColorXml, 'utf8');
+  console.log(`[configure-android] Synced launcher icons & dark adaptive background into ${resDir}`);
 }
 
 // 4. Patch MainActivity.kt to expose OpenTwitchAndroid.setFullscreen(boolean) for true Android

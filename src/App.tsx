@@ -10,7 +10,6 @@ import {
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
-  Play,
   RefreshCw,
   Search,
   Settings,
@@ -219,7 +218,7 @@ export const App: React.FC = () => {
             }}
           >
             <span className="brand-mark">
-              <Play size={15} fill="white" />
+              <img src="/icon.png" alt="OpenTwitch" className="brand-mark-img" />
             </span>
             <span>OpenTwitch</span>
           </button>
