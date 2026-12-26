@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseIrcPrivmsg, tokenizeChatMessage } from './irc';
+import { parseIrcNotice, parseIrcPrivmsg, tokenizeChatMessage } from './irc';
 import type { EmoteItem } from '../types';
 
 describe('Twitch IRCv3 parser', () => {
@@ -18,6 +18,13 @@ describe('Twitch IRCv3 parser', () => {
   it('ignores non-PRIVMSG IRC lines', () => {
     expect(parseIrcPrivmsg('PING :tmi.twitch.tv')).toBeNull();
     expect(parseIrcPrivmsg(':tmi.twitch.tv 001 justinfan12345 :Welcome, GLHF!')).toBeNull();
+  });
+
+  it('parses IRC NOTICE room messages', () => {
+    const raw =
+      '@msg-id=slow_on :tmi.twitch.tv NOTICE #shroud :This room is now in slow mode.';
+    expect(parseIrcNotice(raw)).toBe('This room is now in slow mode.');
+    expect(parseIrcNotice('PING :tmi.twitch.tv')).toBeNull();
   });
 
   it('tokenizes both native Twitch emotes and 7TV/BTTV emotes', () => {

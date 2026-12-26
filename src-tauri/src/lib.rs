@@ -8,10 +8,10 @@ pub mod updater;
 use emotes::EmoteCache;
 use hls_proxy::ProxyState;
 use models::{
-    AppSettings, AuthAccount, CategoryCard, ChannelDetails, DeviceAuthPollResult, DeviceAuthStart,
-    DownloadedUpdate, EmoteItem, FollowedChannelsResponse, PersistedState, PersistedStateView,
-    PlaybackTarget, SearchResults, ShieldStats, SidebarRecommendations, StreamCard, UpdateInfo,
-    WatchHistoryEntry,
+    AppSettings, AuthAccount, CategoryCard, ChannelDetails, ChatSendResult, DeviceAuthPollResult,
+    DeviceAuthStart, DownloadedUpdate, DropCampaign, DropsInventoryResponse, EmoteItem,
+    FollowedChannelsResponse, PersistedState, PersistedStateView, PlaybackTarget, SearchResults,
+    ShieldStats, SidebarRecommendations, StreamCard, UpdateInfo, WatchHistoryEntry,
 };
 use reqwest::Client;
 use std::collections::HashMap;
@@ -252,6 +252,109 @@ async fn set_channel_follow(
 }
 
 #[tauri::command]
+async fn send_chat_message(
+    state: State<'_, AppState>,
+    channel_login: String,
+    broadcaster_id: Option<String>,
+    message: String,
+) -> Result<ChatSendResult, String> {
+    let auth = {
+        let guard = state.persisted.read().await;
+        guard.auth.clone()
+    };
+    let Some(auth) = auth else {
+        return Err("AUTH_REQUIRED: Sign in with Twitch to send chat messages.".to_string());
+    };
+    let (res, refreshed_auth) = twitch::send_chat_message(
+        &state.client,
+        &auth,
+        &channel_login,
+        broadcaster_id.as_deref(),
+        &message,
+    )
+    .await?;
+    if let Some(updated) = refreshed_auth {
+        let snapshot = {
+            let mut guard = state.persisted.write().await;
+            guard.auth = Some(updated);
+            guard.clone()
+        };
+        let _ = storage::save_state(&state.data_dir, &snapshot);
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+async fn get_channel_drops(
+    state: State<'_, AppState>,
+    channel_login: String,
+) -> Result<Vec<DropCampaign>, String> {
+    let auth = {
+        let guard = state.persisted.read().await;
+        guard.auth.clone()
+    };
+    let (campaigns, refreshed_auth) =
+        twitch::fetch_channel_drops(&state.client, &channel_login, auth.as_ref()).await?;
+    if let Some(updated) = refreshed_auth {
+        let snapshot = {
+            let mut guard = state.persisted.write().await;
+            guard.auth = Some(updated);
+            guard.clone()
+        };
+        let _ = storage::save_state(&state.data_dir, &snapshot);
+    }
+    Ok(campaigns)
+}
+
+#[tauri::command]
+async fn get_drops_inventory(
+    state: State<'_, AppState>,
+) -> Result<DropsInventoryResponse, String> {
+    let auth = {
+        let guard = state.persisted.read().await;
+        guard.auth.clone()
+    };
+    let Some(auth) = auth else {
+        return Ok(DropsInventoryResponse::default());
+    };
+    let (inventory, refreshed_auth) = twitch::fetch_drops_inventory(&state.client, &auth).await?;
+    if let Some(updated) = refreshed_auth {
+        let snapshot = {
+            let mut guard = state.persisted.write().await;
+            guard.auth = Some(updated);
+            guard.clone()
+        };
+        let _ = storage::save_state(&state.data_dir, &snapshot);
+    }
+    Ok(inventory)
+}
+
+#[tauri::command]
+async fn claim_drop_reward(
+    state: State<'_, AppState>,
+    drop_instance_id: String,
+) -> Result<String, String> {
+    let auth = {
+        let guard = state.persisted.read().await;
+        guard.auth.clone()
+    };
+    let Some(auth) = auth else {
+        return Err("AUTH_REQUIRED: Sign in with Twitch to claim drops.".to_string());
+    };
+    let (status, refreshed_auth) =
+        twitch::claim_drop_reward(&state.client, &auth, &drop_instance_id).await?;
+    if let Some(updated) = refreshed_auth {
+        let snapshot = {
+            let mut guard = state.persisted.write().await;
+            guard.auth = Some(updated);
+            guard.clone()
+        };
+        let _ = storage::save_state(&state.data_dir, &snapshot);
+    }
+    Ok(status)
+}
+
+#[tauri::command]
 async fn get_live_playback_url(
     state: State<'_, AppState>,
     channel: String,
@@ -449,6 +552,10 @@ pub fn run() {
             search_twitch,
             get_channel_details,
             set_channel_follow,
+            send_chat_message,
+            get_channel_drops,
+            get_drops_inventory,
+            claim_drop_reward,
             start_twitch_login,
             poll_twitch_login,
             logout_twitch,

@@ -1,13 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { api } from '../api/tauri';
-import type { AppSettings } from '../types';
+import type { AppSettings, AuthAccount } from '../types';
 import { VideoPlayer } from './VideoPlayer';
 import { ChatPanel } from './ChatPanel';
 
 interface MultistreamViewProps {
   channels: string[];
   settings: AppSettings;
+  account: AuthAccount | null;
+  onOpenLogin: () => void;
   onAddChannel: (login: string) => void;
   onRemoveChannel: (login: string) => void;
 }
@@ -15,6 +17,8 @@ interface MultistreamViewProps {
 export const MultistreamView: React.FC<MultistreamViewProps> = ({
   channels,
   settings,
+  account,
+  onOpenLogin,
   onAddChannel,
   onRemoveChannel,
 }) => {
@@ -122,6 +126,8 @@ export const MultistreamView: React.FC<MultistreamViewProps> = ({
           channelLogin={activeChat}
           broadcasterId=""
           fontSize={settings.chatFontSize}
+          account={account}
+          onOpenLogin={onOpenLogin}
         />
       )}
     </div>

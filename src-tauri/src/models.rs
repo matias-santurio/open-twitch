@@ -250,6 +250,68 @@ pub struct PlaybackTarget {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChatSendResult {
+    pub sent: bool,
+    pub message_id: String,
+    pub drop_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DropBenefit {
+    pub id: String,
+    pub name: String,
+    pub image_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeBasedDrop {
+    pub id: String,
+    pub name: String,
+    pub required_minutes_watched: u64,
+    pub current_minutes_watched: u64,
+    pub is_claimed: bool,
+    pub drop_instance_id: Option<String>,
+    pub benefits: Vec<DropBenefit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DropCampaign {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub game_name: String,
+    pub game_box_art_url: String,
+    pub start_at: String,
+    pub end_at: String,
+    pub details_url: String,
+    pub is_account_connected: bool,
+    pub drops: Vec<TimeBasedDrop>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimedDropItem {
+    pub id: String,
+    pub name: String,
+    pub game_name: String,
+    pub image_url: String,
+    pub total_count: u64,
+    pub last_awarded_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DropsInventoryResponse {
+    pub in_progress: Vec<DropCampaign>,
+    pub active_campaigns: Vec<DropCampaign>,
+    pub claimed: Vec<ClaimedDropItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub current_version: String,
     pub latest_version: String,

@@ -149,6 +149,31 @@ export function parseIrcPrivmsg(rawLine: string): ChatMessage | null {
 }
 
 /**
+ * Parses a Twitch IRC NOTICE line (e.g. slow mode, followers-only, sub-only announcements).
+ */
+export function parseIrcNotice(rawLine: string): string | null {
+  const line = rawLine.trim();
+  if (!line) return null;
+
+  let idx = 0;
+  if (line.startsWith('@')) {
+    const spaceIdx = line.indexOf(' ');
+    if (spaceIdx === -1) return null;
+    idx = spaceIdx + 1;
+  }
+  if (line[idx] === ':') {
+    const spaceIdx = line.indexOf(' ', idx);
+    if (spaceIdx === -1) return null;
+    idx = spaceIdx + 1;
+  }
+  if (!line.startsWith('NOTICE ', idx)) return null;
+  const colonIdx = line.indexOf(' :', idx);
+  if (colonIdx === -1) return null;
+  const text = line.slice(colonIdx + 2).trim();
+  return text || null;
+}
+
+/**
  * Splits a chat message into renderable text and emote tokens using both
  * Twitch native emote character spans and 7TV/BTTV/FFZ emote maps.
  */

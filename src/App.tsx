@@ -6,6 +6,7 @@ import {
   Compass,
   Download,
   Gamepad2,
+  Gift,
   Heart,
   Layers,
   LogIn,
@@ -38,6 +39,7 @@ import {
   getPrimaryCategoryTag,
 } from './utils/recommendations';
 import { BrowseView } from './components/BrowseView';
+import { DropsView } from './components/DropsView';
 import { FollowingView } from './components/FollowingView';
 import { LoginModal } from './components/LoginModal';
 import { UpdateModal } from './components/UpdateModal';
@@ -586,6 +588,14 @@ export const App: React.FC = () => {
               )}
             </button>
             <button
+              className={`nav-btn ${view === 'drops' ? 'active' : ''}`}
+              onClick={() => navigateView('drops')}
+              title="Drops & Rewards"
+            >
+              <Gift size={18} />
+              {!sidebarCollapsed && <span>Drops</span>}
+            </button>
+            <button
               className={`nav-btn ${view === 'multistream' ? 'active' : ''}`}
               onClick={() => navigateView('multistream')}
               title="Multistream"
@@ -946,6 +956,14 @@ export const App: React.FC = () => {
             />
           )}
 
+          {view === 'drops' && (
+            <DropsView
+              account={account}
+              onOpenLogin={() => setLoginModalOpen(true)}
+              onSelectCategory={openCategory}
+            />
+          )}
+
           {view === 'watch' && watchTarget && (
             <WatchView
               target={watchTarget}
@@ -958,6 +976,7 @@ export const App: React.FC = () => {
               }}
               onToggleFollow={handleToggleFollow}
               onOpenLogin={() => setLoginModalOpen(true)}
+              onOpenDrops={() => navigateView('drops')}
               onSelectTarget={openTarget}
               onAddToMultistream={handleAddToMultistream}
               onHistoryUpdated={refreshPersisted}
@@ -968,6 +987,8 @@ export const App: React.FC = () => {
             <MultistreamView
               channels={multiChannels}
               settings={settings}
+              account={account}
+              onOpenLogin={() => setLoginModalOpen(true)}
               onAddChannel={handleAddToMultistream}
               onRemoveChannel={(login) =>
                 setMultiChannels((prev) => prev.filter((c) => c !== login))

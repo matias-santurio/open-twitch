@@ -1,6 +1,7 @@
 use crate::models::{
-    CategoryCard, ChannelDetails, DeviceAuthStart, FollowedChannel, FollowedChannelsResponse,
-    SearchResults, SidebarRecommendations, StreamCard, TwitchAuth, VodCard,
+    CategoryCard, ChannelDetails, ChatSendResult, ClaimedDropItem, DeviceAuthStart, DropBenefit,
+    DropCampaign, DropsInventoryResponse, FollowedChannel, FollowedChannelsResponse, SearchResults,
+    SidebarRecommendations, StreamCard, TimeBasedDrop, TwitchAuth, VodCard,
 };
 use rand::Rng;
 use reqwest::Client;
@@ -13,7 +14,7 @@ pub const TWITCH_CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 /// Used strictly for optional user login (reading followed channels).
 /// Never sent to Usher HLS playback or custom proxies.
 pub const TWITCH_AUTH_CLIENT_ID: &str = "ue6666qo983tsx6so1t0vnawi233wa";
-pub const TWITCH_AUTH_SCOPES: &str = "user:read:follows user_follows_edit";
+pub const TWITCH_AUTH_SCOPES: &str = "user:read:follows user_follows_edit user:write:chat";
 pub const TWITCH_OAUTH_DEVICE_URL: &str = "https://id.twitch.tv/oauth2/device";
 pub const TWITCH_OAUTH_TOKEN_URL: &str = "https://id.twitch.tv/oauth2/token";
 pub const TWITCH_OAUTH_REVOKE_URL: &str = "https://id.twitch.tv/oauth2/revoke";
@@ -2310,6 +2311,684 @@ pub async fn set_channel_follow(
     }
 }
 
+async fn resolve_broadcaster_id(client: &Client, channel_login: &str) -> Result<String, String> {
+    let clean = channel_login.trim().to_lowercase();
+    if clean.is_empty() {
+        return Err("Channel login is empty".to_string());
+    }
+    let query = r#"
+        query ResolveBroadcasterId($login: String!) {
+            user(login: $login) {
+                id
+            }
+        }
+    "#;
+    let v = gql_request(
+        client,
+        json!({ "query": query, "variables": { "login": clean } }),
+    )
+    .await?;
+    v.pointer("/data/user/id")
+        .and_then(|s| s.as_str())
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("Could not find Twitch channel '{}'", clean))
+}
+
+pub(crate) fn parse_chat_send_response(status: u16, v: &Value) -> Result<ChatSendResult, String> {
+    if status == 401 {
+        let msg = v
+            .get("message")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if msg.contains("missing scope") || msg.contains("user:write:chat") {
+            return Err(
+                "REAUTH_REQUIRED: Please sign in again to grant chat permission.".to_string(),
+            );
+        }
+        return Err("UNAUTHORIZED".to_string());
+    }
+    if status == 403 {
+        let msg = v
+            .get("message")
+            .and_then(|s| s.as_str())
+            .unwrap_or("Forbidden");
+        if msg.to_lowercase().contains("scope") {
+            return Err(
+                "REAUTH_REQUIRED: Please sign in again to grant chat permission.".to_string(),
+            );
+        }
+        return Err(format!("Cannot send message in this channel: {}", msg));
+    }
+    if status >= 400 {
+        let msg = v
+            .get("message")
+            .and_then(|s| s.as_str())
+            .unwrap_or("Failed to send chat message");
+        return Err(format!("Twitch chat error (HTTP {}): {}", status, msg));
+    }
+
+    let first = v.pointer("/data/0").unwrap_or(&Value::Null);
+    let sent = first
+        .get("is_sent")
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
+    let message_id = first
+        .get("message_id")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    let drop_reason = first
+        .pointer("/drop_reason/message")
+        .and_then(|s| s.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    Ok(ChatSendResult {
+        sent,
+        message_id,
+        drop_reason,
+    })
+}
+
+async fn send_chat_message_once(
+    client: &Client,
+    auth: &TwitchAuth,
+    broadcaster_id: &str,
+    message: &str,
+) -> Result<ChatSendResult, String> {
+    let resp = client
+        .post(format!("{}/chat/messages", TWITCH_HELIX_URL))
+        .header("Client-Id", TWITCH_AUTH_CLIENT_ID)
+        .header("Authorization", format!("Bearer {}", auth.access_token))
+        .header("Content-Type", "application/json")
+        .json(&json!({
+            "broadcaster_id": broadcaster_id,
+            "sender_id": auth.user_id,
+            "message": message,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Network error sending chat message: {e}"))?;
+
+    let status = resp.status().as_u16();
+    let v: Value = resp
+        .json()
+        .await
+        .unwrap_or_else(|_| json!({ "message": format!("HTTP {}", status) }));
+    parse_chat_send_response(status, &v)
+}
+
+/// Sends a chat message on behalf of the signed-in user via Twitch Helix.
+/// The OAuth token remains strictly inside Rust and is never exposed to WebView JS or HLS proxies.
+pub async fn send_chat_message(
+    client: &Client,
+    auth: &TwitchAuth,
+    channel_login: &str,
+    broadcaster_id: Option<&str>,
+    message: &str,
+) -> Result<(ChatSendResult, Option<TwitchAuth>), String> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err("Message cannot be empty".to_string());
+    }
+    if trimmed.chars().count() > 500 {
+        return Err("Message exceeds Twitch's 500-character limit".to_string());
+    }
+
+    let resolved_id = match broadcaster_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(id) => id.to_string(),
+        None => resolve_broadcaster_id(client, channel_login).await?,
+    };
+
+    match send_chat_message_once(client, auth, &resolved_id, trimmed).await {
+        Ok(res) => Ok((res, None)),
+        Err(ref e) if e == "UNAUTHORIZED" => {
+            let refreshed = refresh_auth_token(client, auth).await?;
+            let res = send_chat_message_once(client, &refreshed, &resolved_id, trimmed).await?;
+            Ok((res, Some(refreshed)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn parse_drop_campaign(node: &Value) -> Option<DropCampaign> {
+    let id = node.get("id")?.as_str()?.to_string();
+    let name = node
+        .get("name")
+        .and_then(|s| s.as_str())
+        .unwrap_or("Drop Campaign")
+        .to_string();
+    let status = node
+        .get("status")
+        .and_then(|s| s.as_str())
+        .unwrap_or("ACTIVE")
+        .to_string();
+    let game = node.get("game");
+    let game_name = game
+        .and_then(|g| g.get("displayName").or_else(|| g.get("name")))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    let game_box_art_url = format_thumb(
+        game.and_then(|g| g.get("boxArtURL"))
+            .and_then(|s| s.as_str())
+            .unwrap_or(""),
+        120,
+        160,
+    );
+    let start_at = node
+        .get("startAt")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    let end_at = node
+        .get("endAt")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    let details_url = node
+        .get("detailsURL")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    let is_account_connected = node
+        .pointer("/self/isAccountConnected")
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
+
+    let mut seen_drop_ids: HashSet<String> = HashSet::new();
+    let drops = node
+        .get("timeBasedDrops")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|d| {
+                    let drop_id = d.get("id")?.as_str()?.to_string();
+                    if !seen_drop_ids.insert(drop_id.clone()) {
+                        return None;
+                    }
+                    let drop_name = d
+                        .get("name")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("Drop Reward")
+                        .to_string();
+                    let required_minutes_watched = d
+                        .get("requiredMinutesWatched")
+                        .and_then(|n| n.as_u64())
+                        .unwrap_or(0);
+                    let self_obj = d.get("self");
+                    let current_minutes_watched = self_obj
+                        .and_then(|s| s.get("currentMinutesWatched"))
+                        .and_then(|n| n.as_u64())
+                        .unwrap_or(0);
+                    let is_claimed = self_obj
+                        .and_then(|s| s.get("isClaimed"))
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false);
+                    let drop_instance_id = self_obj
+                        .and_then(|s| s.get("dropInstanceID"))
+                        .and_then(|s| s.as_str())
+                        .map(|s| s.to_string())
+                        .filter(|s| !s.is_empty());
+
+                    let benefits = d
+                        .get("benefitEdges")
+                        .and_then(|e| e.as_array())
+                        .map(|edges| {
+                            edges
+                                .iter()
+                                .filter_map(|edge| {
+                                    let b = edge.get("benefit")?;
+                                    Some(DropBenefit {
+                                        id: b
+                                            .get("id")
+                                            .and_then(|s| s.as_str())
+                                            .unwrap_or("")
+                                            .to_string(),
+                                        name: b
+                                            .get("name")
+                                            .and_then(|s| s.as_str())
+                                            .unwrap_or(&drop_name)
+                                            .to_string(),
+                                        image_url: b
+                                            .get("imageAssetURL")
+                                            .and_then(|s| s.as_str())
+                                            .unwrap_or("")
+                                            .to_string(),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+
+                    Some(TimeBasedDrop {
+                        id: drop_id,
+                        name: drop_name,
+                        required_minutes_watched,
+                        current_minutes_watched,
+                        is_claimed,
+                        drop_instance_id,
+                        benefits,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Some(DropCampaign {
+        id,
+        name,
+        status,
+        game_name,
+        game_box_art_url,
+        start_at,
+        end_at,
+        details_url,
+        is_account_connected,
+        drops,
+    })
+}
+
+pub(crate) fn parse_drops_inventory(v: &Value) -> DropsInventoryResponse {
+    let in_progress = v
+        .pointer("/data/currentUser/inventory/dropCampaignsInProgress")
+        .and_then(|a| a.as_array())
+        .map(|arr| arr.iter().filter_map(parse_drop_campaign).collect())
+        .unwrap_or_default();
+
+    let active_campaigns = v
+        .pointer("/data/currentUser/dropCampaigns")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(parse_drop_campaign)
+                .filter(|c| c.status.eq_ignore_ascii_case("ACTIVE"))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let claimed = v
+        .pointer("/data/currentUser/inventory/gameEventDrops")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let id = item.get("id")?.as_str()?.to_string();
+                    let name = item
+                        .get("name")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("Drop Reward")
+                        .to_string();
+                    let game_name = item
+                        .pointer("/game/displayName")
+                        .or_else(|| item.pointer("/game/name"))
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let image_url = item
+                        .get("imageURL")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let total_count = item
+                        .get("totalCount")
+                        .and_then(|n| n.as_u64())
+                        .unwrap_or(1);
+                    let last_awarded_at = item
+                        .get("lastAwardedAt")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    Some(ClaimedDropItem {
+                        id,
+                        name,
+                        game_name,
+                        image_url,
+                        total_count,
+                        last_awarded_at,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    DropsInventoryResponse {
+        in_progress,
+        active_campaigns,
+        claimed,
+    }
+}
+
+/// Fetches active Twitch Drops campaigns for a specific channel.
+/// Uses authenticated GQL when signed in (for per-drop progress) and falls back cleanly to anonymous GQL.
+pub async fn fetch_channel_drops(
+    client: &Client,
+    channel_login: &str,
+    auth: Option<&TwitchAuth>,
+) -> Result<(Vec<DropCampaign>, Option<TwitchAuth>), String> {
+    let clean = channel_login.trim().to_lowercase();
+    if clean.is_empty() {
+        return Ok((Vec::new(), None));
+    }
+
+    let auth_query = r#"
+        query ChannelDropsAuth($name: String!) {
+            channel(name: $name) {
+                viewerDropCampaigns {
+                    id
+                    name
+                    status
+                    startAt
+                    endAt
+                    detailsURL
+                    self { isAccountConnected }
+                    game {
+                        displayName
+                        name
+                        boxArtURL(width: 120, height: 160)
+                    }
+                    timeBasedDrops {
+                        id
+                        name
+                        requiredMinutesWatched
+                        self {
+                            currentMinutesWatched
+                            isClaimed
+                            dropInstanceID
+                        }
+                        benefitEdges {
+                            benefit {
+                                id
+                                name
+                                imageAssetURL
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    "#;
+
+    let anon_query = r#"
+        query ChannelDropsAnon($name: String!) {
+            channel(name: $name) {
+                viewerDropCampaigns {
+                    id
+                    name
+                    status
+                    startAt
+                    endAt
+                    detailsURL
+                    game {
+                        displayName
+                        name
+                        boxArtURL(width: 120, height: 160)
+                    }
+                    timeBasedDrops {
+                        id
+                        name
+                        requiredMinutesWatched
+                        benefitEdges {
+                            benefit {
+                                id
+                                name
+                                imageAssetURL
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    "#;
+
+    let mut refreshed_auth: Option<TwitchAuth> = None;
+
+    let resp_val = if let Some(a) = auth {
+        match gql_auth_request(
+            client,
+            &a.access_token,
+            json!({ "query": auth_query, "variables": { "name": clean } }),
+        )
+        .await
+        {
+            Ok(v) if v.pointer("/data/channel/viewerDropCampaigns").is_some() => v,
+            Err(ref e) if e == "UNAUTHORIZED" => {
+                if let Ok(refreshed) = refresh_auth_token(client, a).await {
+                    let next = gql_auth_request(
+                        client,
+                        &refreshed.access_token,
+                        json!({ "query": auth_query, "variables": { "name": clean } }),
+                    )
+                    .await;
+                    refreshed_auth = Some(refreshed);
+                    match next {
+                        Ok(v) => v,
+                        Err(_) => {
+                            gql_request(
+                                client,
+                                json!({ "query": anon_query, "variables": { "name": clean } }),
+                            )
+                            .await?
+                        }
+                    }
+                } else {
+                    gql_request(
+                        client,
+                        json!({ "query": anon_query, "variables": { "name": clean } }),
+                    )
+                    .await?
+                }
+            }
+            _ => {
+                gql_request(
+                    client,
+                    json!({ "query": anon_query, "variables": { "name": clean } }),
+                )
+                .await?
+            }
+        }
+    } else {
+        gql_request(
+            client,
+            json!({ "query": anon_query, "variables": { "name": clean } }),
+        )
+        .await?
+    };
+
+    let campaigns = resp_val
+        .pointer("/data/channel/viewerDropCampaigns")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(parse_drop_campaign)
+                .filter(|c| c.status.eq_ignore_ascii_case("ACTIVE"))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok((campaigns, refreshed_auth))
+}
+
+async fn fetch_drops_inventory_once(
+    client: &Client,
+    access_token: &str,
+) -> Result<DropsInventoryResponse, String> {
+    let query = r#"
+        query ViewerDropsInventory {
+            currentUser {
+                dropCampaigns {
+                    id
+                    name
+                    status
+                    startAt
+                    endAt
+                    detailsURL
+                    self { isAccountConnected }
+                    game {
+                        displayName
+                        name
+                        boxArtURL(width: 120, height: 160)
+                    }
+                    timeBasedDrops {
+                        id
+                        name
+                        requiredMinutesWatched
+                        benefitEdges {
+                            benefit {
+                                id
+                                name
+                                imageAssetURL
+                            }
+                        }
+                    }
+                }
+                inventory {
+                    dropCampaignsInProgress {
+                        id
+                        name
+                        status
+                        startAt
+                        endAt
+                        detailsURL
+                        self { isAccountConnected }
+                        game {
+                            displayName
+                            name
+                            boxArtURL(width: 120, height: 160)
+                        }
+                        timeBasedDrops {
+                            id
+                            name
+                            requiredMinutesWatched
+                            self {
+                                currentMinutesWatched
+                                isClaimed
+                                dropInstanceID
+                            }
+                            benefitEdges {
+                                benefit {
+                                    id
+                                    name
+                                    imageAssetURL
+                                }
+                            }
+                        }
+                    }
+                    gameEventDrops {
+                        id
+                        name
+                        imageURL
+                        totalCount
+                        lastAwardedAt
+                        game {
+                            displayName
+                            name
+                        }
+                    }
+                }
+            }
+        }
+    "#;
+
+    let v = gql_auth_request(client, access_token, json!({ "query": query })).await?;
+    if v.pointer("/data/currentUser")
+        .map(|u| u.is_null())
+        .unwrap_or(true)
+    {
+        return Err("UNAUTHORIZED".to_string());
+    }
+    Ok(parse_drops_inventory(&v))
+}
+
+/// Fetches the signed-in user's Twitch Drops dashboard, in-progress campaigns, and claimed inventory.
+pub async fn fetch_drops_inventory(
+    client: &Client,
+    auth: &TwitchAuth,
+) -> Result<(DropsInventoryResponse, Option<TwitchAuth>), String> {
+    match fetch_drops_inventory_once(client, &auth.access_token).await {
+        Ok(res) => Ok((res, None)),
+        Err(ref e) if e == "UNAUTHORIZED" => {
+            let refreshed = refresh_auth_token(client, auth).await?;
+            let res = fetch_drops_inventory_once(client, &refreshed.access_token).await?;
+            Ok((res, Some(refreshed)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+async fn claim_drop_once(
+    client: &Client,
+    access_token: &str,
+    drop_instance_id: &str,
+) -> Result<String, String> {
+    let payload = json!({
+        "query": r#"
+            mutation ClaimDropRewards($dropInstanceID: ID!) {
+                claimDropRewards(input: { dropInstanceID: $dropInstanceID }) {
+                    status
+                    dropInstanceID
+                }
+            }
+        "#,
+        "variables": { "dropInstanceID": drop_instance_id }
+    });
+
+    let v = gql_auth_request(client, access_token, payload).await?;
+    if let Some(errors) = v.get("errors").and_then(|e| e.as_array()) {
+        if let Some(first) = errors.first() {
+            let msg = first
+                .get("message")
+                .and_then(|s| s.as_str())
+                .unwrap_or("Failed to claim drop");
+            let code = first
+                .pointer("/extensions/code")
+                .and_then(|s| s.as_str())
+                .unwrap_or("");
+            let lower = format!("{} {}", msg, code).to_lowercase();
+            if lower.contains("unauthenticated") || lower.contains("invalid oauth") {
+                return Err("UNAUTHORIZED".to_string());
+            }
+            if lower.contains("integrity") {
+                return Err(
+                    "OPEN_IN_BROWSER: Twitch requires browser verification to claim this drop."
+                        .to_string(),
+                );
+            }
+            return Err(format!("Could not claim drop: {}", msg));
+        }
+    }
+
+    let status = v
+        .pointer("/data/claimDropRewards/status")
+        .and_then(|s| s.as_str())
+        .unwrap_or("ELIGIBLE_FOR_ALL")
+        .to_string();
+    Ok(status)
+}
+
+/// Attempts to claim a completed Twitch Drop reward for the signed-in user.
+pub async fn claim_drop_reward(
+    client: &Client,
+    auth: &TwitchAuth,
+    drop_instance_id: &str,
+) -> Result<(String, Option<TwitchAuth>), String> {
+    let clean = drop_instance_id.trim();
+    if clean.is_empty() {
+        return Err("Missing drop instance ID".to_string());
+    }
+    match claim_drop_once(client, &auth.access_token, clean).await {
+        Ok(status) => Ok((status, None)),
+        Err(ref e) if e == "UNAUTHORIZED" => {
+            let refreshed = refresh_auth_token(client, auth).await?;
+            let status = claim_drop_once(client, &refreshed.access_token, clean).await?;
+            Ok((status, Some(refreshed)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod unit_tests {
     use super::*;
@@ -2356,6 +3035,93 @@ mod unit_tests {
         });
         let parsed = parse_category_node(&node).expect("should parse category");
         assert_eq!(parsed.tags, vec!["IRL".to_string(), "Talk Show".to_string()]);
+    }
+
+    #[test]
+    fn parses_chat_send_outcomes_and_reauth_errors() {
+        let ok = json!({
+            "data": [{ "message_id": "abc-123", "is_sent": true, "drop_reason": null }]
+        });
+        let res = parse_chat_send_response(200, &ok).expect("should parse ok chat send");
+        assert!(res.sent);
+        assert_eq!(res.message_id, "abc-123");
+        assert_eq!(res.drop_reason, None);
+
+        let dropped = json!({
+            "data": [{
+                "message_id": "",
+                "is_sent": false,
+                "drop_reason": { "code": "msg_followersonly", "message": "Followers-only mode" }
+            }]
+        });
+        let res2 = parse_chat_send_response(200, &dropped).expect("should parse dropped send");
+        assert!(!res2.sent);
+        assert_eq!(res2.drop_reason.as_deref(), Some("Followers-only mode"));
+
+        let missing_scope = json!({ "message": "Missing scope: user:write:chat" });
+        let err = parse_chat_send_response(401, &missing_scope).expect_err("should require reauth");
+        assert!(err.contains("REAUTH_REQUIRED"));
+    }
+
+    #[test]
+    fn parses_drops_inventory_and_campaigns() {
+        let payload = json!({
+            "data": {
+                "currentUser": {
+                    "dropCampaigns": [{
+                        "id": "camp-1",
+                        "name": "Winter Drops",
+                        "status": "ACTIVE",
+                        "startAt": "2026-12-01T00:00:00Z",
+                        "endAt": "2026-12-31T00:00:00Z",
+                        "detailsURL": "https://twitch.tv/drops",
+                        "self": { "isAccountConnected": true },
+                        "game": { "displayName": "SMITE 2", "boxArtURL": "https://img/{width}x{height}.jpg" },
+                        "timeBasedDrops": [{
+                            "id": "drop-1",
+                            "name": "Skin Box",
+                            "requiredMinutesWatched": 60,
+                            "self": { "currentMinutesWatched": 45, "isClaimed": false, "dropInstanceID": "inst-1" },
+                            "benefitEdges": [{ "benefit": { "id": "b-1", "name": "Skin Box", "imageAssetURL": "https://img/skin.png" } }]
+                        }]
+                    }],
+                    "inventory": {
+                        "dropCampaignsInProgress": [{
+                            "id": "camp-1",
+                            "name": "Winter Drops",
+                            "status": "ACTIVE",
+                            "game": { "displayName": "SMITE 2", "boxArtURL": "" },
+                            "timeBasedDrops": [{
+                                "id": "drop-1",
+                                "name": "Skin Box",
+                                "requiredMinutesWatched": 60,
+                                "self": { "currentMinutesWatched": 60, "isClaimed": false, "dropInstanceID": "inst-1" },
+                                "benefitEdges": []
+                            }]
+                        }],
+                        "gameEventDrops": [{
+                            "id": "ev-1",
+                            "name": "Holiday Badge",
+                            "imageURL": "https://img/badge.png",
+                            "totalCount": 1,
+                            "lastAwardedAt": "2026-12-20T00:00:00Z",
+                            "game": { "displayName": "SMITE 2" }
+                        }]
+                    }
+                }
+            }
+        });
+
+        let inv = parse_drops_inventory(&payload);
+        assert_eq!(inv.active_campaigns.len(), 1);
+        assert_eq!(inv.in_progress.len(), 1);
+        assert_eq!(inv.in_progress[0].drops[0].current_minutes_watched, 60);
+        assert_eq!(
+            inv.in_progress[0].drops[0].drop_instance_id.as_deref(),
+            Some("inst-1")
+        );
+        assert_eq!(inv.claimed.len(), 1);
+        assert_eq!(inv.claimed[0].name, "Holiday Badge");
     }
 
     #[test]

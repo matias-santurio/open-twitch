@@ -144,6 +144,56 @@ export interface PlaybackTarget {
   mode: string;
 }
 
+export interface ChatSendResult {
+  sent: boolean;
+  messageId: string;
+  dropReason: string | null;
+}
+
+export interface DropBenefit {
+  id: string;
+  name: string;
+  imageUrl: string;
+}
+
+export interface TimeBasedDrop {
+  id: string;
+  name: string;
+  requiredMinutesWatched: number;
+  currentMinutesWatched: number;
+  isClaimed: boolean;
+  dropInstanceId: string | null;
+  benefits: DropBenefit[];
+}
+
+export interface DropCampaign {
+  id: string;
+  name: string;
+  status: string;
+  gameName: string;
+  gameBoxArtUrl: string;
+  startAt: string;
+  endAt: string;
+  detailsUrl: string;
+  isAccountConnected: boolean;
+  drops: TimeBasedDrop[];
+}
+
+export interface ClaimedDropItem {
+  id: string;
+  name: string;
+  gameName: string;
+  imageUrl: string;
+  totalCount: number;
+  lastAwardedAt: string;
+}
+
+export interface DropsInventoryResponse {
+  inProgress: DropCampaign[];
+  activeCampaigns: DropCampaign[];
+  claimed: ClaimedDropItem[];
+}
+
 export interface UpdateInfo {
   currentVersion: string;
   latestVersion: string;
@@ -164,7 +214,14 @@ export interface DownloadedUpdate {
   launched: boolean;
 }
 
-export type AppView = 'browse' | 'following' | 'watch' | 'multistream' | 'history' | 'settings';
+export type AppView =
+  | 'browse'
+  | 'following'
+  | 'drops'
+  | 'watch'
+  | 'multistream'
+  | 'history'
+  | 'settings';
 
 export interface ActiveWatchTarget {
   kind: 'live' | 'vod';

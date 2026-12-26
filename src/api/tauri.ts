@@ -3,9 +3,12 @@ import type {
   AppSettings,
   CategoryCard,
   ChannelDetails,
+  ChatSendResult,
   DeviceAuthPollResult,
   DeviceAuthStart,
   DownloadedUpdate,
+  DropCampaign,
+  DropsInventoryResponse,
   EmoteItem,
   FollowedChannelsResponse,
   PersistedState,
@@ -80,6 +83,22 @@ export const api = {
 
   setChannelFollow: (broadcasterId: string, follow: boolean) =>
     invoke<void>('set_channel_follow', { broadcasterId, follow }),
+
+  sendChatMessage: (channelLogin: string, broadcasterId: string | null, message: string) =>
+    invoke<ChatSendResult>('send_chat_message', {
+      channelLogin,
+      broadcasterId: broadcasterId || null,
+      message,
+    }),
+
+  getChannelDrops: (channelLogin: string) =>
+    invoke<DropCampaign[]>('get_channel_drops', { channelLogin }),
+
+  getDropsInventory: () =>
+    invoke<DropsInventoryResponse>('get_drops_inventory'),
+
+  claimDropReward: (dropInstanceId: string) =>
+    invoke<string>('claim_drop_reward', { dropInstanceId }),
 
   getLivePlaybackUrl: (channel: string) =>
     invoke<PlaybackTarget>('get_live_playback_url', { channel }),
