@@ -6,7 +6,6 @@ import type {
   DeviceAuthPollResult,
   DeviceAuthStart,
   EmoteItem,
-  FavoriteChannel,
   FollowedChannelsResponse,
   PersistedState,
   PlaybackTarget,
@@ -62,8 +61,8 @@ export const api = {
   getChannelDetails: (login: string) =>
     invoke<ChannelDetails>('get_channel_details', { login }),
 
-  getFavoritesStatus: () =>
-    invoke<StreamCard[]>('get_favorites_status'),
+  setChannelFollow: (broadcasterId: string, follow: boolean) =>
+    invoke<void>('set_channel_follow', { broadcasterId, follow }),
 
   getLivePlaybackUrl: (channel: string) =>
     invoke<PlaybackTarget>('get_live_playback_url', { channel }),
@@ -82,9 +81,6 @@ export const api = {
 
   updateSettings: (settings: AppSettings) =>
     invoke<AppSettings>('update_settings', { settings }),
-
-  toggleFavorite: (login: string, displayName: string, avatarUrl: string) =>
-    invoke<FavoriteChannel[]>('toggle_favorite', { login, displayName, avatarUrl }),
 
   recordWatchHistory: (entry: WatchHistoryEntry) =>
     invoke<WatchHistoryEntry[]>('record_watch_history', { entry }),

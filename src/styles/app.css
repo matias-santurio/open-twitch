@@ -742,6 +742,20 @@ button {
   flex-wrap: wrap;
 }
 
+.follow-notice-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 20px;
+  background: rgba(255, 179, 0, 0.1);
+  border-bottom: 1px solid rgba(255, 179, 0, 0.28);
+  color: #ffd573;
+  font-size: 13px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
 /* Chat Panel */
 .chat-panel {
   width: 340px;

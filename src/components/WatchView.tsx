@@ -13,8 +13,9 @@ import { api } from '../api/tauri';
 import type {
   ActiveWatchTarget,
   AppSettings,
+  AuthAccount,
   ChannelDetails,
-  FavoriteChannel,
+  FollowedChannelsResponse,
   ShieldStats,
   VodCard,
 } from '../types';
@@ -25,10 +26,12 @@ import { ChatPanel } from './ChatPanel';
 interface WatchViewProps {
   target: ActiveWatchTarget;
   settings: AppSettings;
-  favorites: FavoriteChannel[];
+  account: AuthAccount | null;
+  followed: FollowedChannelsResponse;
   shieldStats: ShieldStats | null;
   onBack: () => void;
-  onToggleFavorite: (login: string, displayName: string, avatarUrl: string) => void;
+  onToggleFollow: (broadcasterId: string, follow: boolean) => Promise<void>;
+  onOpenLogin: () => void;
   onSelectTarget: (target: ActiveWatchTarget) => void;
   onAddToMultistream: (login: string) => void;
   onHistoryUpdated: () => void;
@@ -37,10 +40,12 @@ interface WatchViewProps {
 export const WatchView: React.FC<WatchViewProps> = ({
   target,
   settings,
-  favorites,
+  account,
+  followed,
   shieldStats,
   onBack,
-  onToggleFavorite,
+  onToggleFollow,
+  onOpenLogin,
   onSelectTarget,
   onAddToMultistream,
   onHistoryUpdated,
@@ -51,13 +56,22 @@ export const WatchView: React.FC<WatchViewProps> = ({
   const [cinemaMode, setCinemaMode] = useState(false);
   const [chatOpen, setChatOpen] = useState(settings.showChat);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [followBusy, setFollowBusy] = useState(false);
+  const [followNotice, setFollowNotice] = useState<string | null>(null);
+  const [needsReauth, setNeedsReauth] = useState(false);
 
-  const isFav = favorites.some((f) => f.login === target.channelLogin.toLowerCase());
+  const loginLower = target.channelLogin.toLowerCase();
+  const inFollowedList =
+    followed.live.some((c) => c.login.toLowerCase() === loginLower) ||
+    followed.offline.some((c) => c.login.toLowerCase() === loginLower);
+  const isFollowing = Boolean(account && (details ? details.isFollowing : inFollowedList));
 
   useEffect(() => {
     let cancelled = false;
     setLoadError(null);
     setPlaylistUrl(null);
+    setFollowNotice(null);
+    setNeedsReauth(false);
 
     const init = async () => {
       try {
@@ -95,7 +109,41 @@ export const WatchView: React.FC<WatchViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [target.kind, target.channelLogin, target.vodId, reloadNonce]);
+  }, [target.kind, target.channelLogin, target.vodId, reloadNonce, account?.userId]);
+
+  const handleFollowClick = async () => {
+    if (!account) {
+      onOpenLogin();
+      return;
+    }
+    if (!details?.id || followBusy) return;
+    const nextFollow = !isFollowing;
+    setFollowBusy(true);
+    setFollowNotice(null);
+    setNeedsReauth(false);
+    try {
+      await onToggleFollow(details.id, nextFollow);
+      setDetails((prev) =>
+        prev
+          ? {
+              ...prev,
+              isFollowing: nextFollow,
+              followersCount: Math.max(0, prev.followersCount + (nextFollow ? 1 : -1)),
+            }
+          : prev,
+      );
+    } catch (err) {
+      const msg = String(err);
+      if (msg.includes('REAUTH_REQUIRED')) {
+        setNeedsReauth(true);
+        setFollowNotice('Sign in again to grant Twitch follow/unfollow permission.');
+      } else {
+        setFollowNotice(msg);
+      }
+    } finally {
+      setFollowBusy(false);
+    }
+  };
 
   const handleVodProgress = useCallback(
     (pos: number, dur: number) => {
@@ -221,18 +269,19 @@ export const WatchView: React.FC<WatchViewProps> = ({
               </button>
             )}
             <button
-              className={isFav ? 'btn-primary' : 'btn-secondary'}
-              onClick={() =>
-                onToggleFavorite(
-                  details?.login || target.channelLogin,
-                  details?.displayName || target.channelLogin,
-                  details?.avatarUrl || '',
-                )
+              className={isFollowing ? 'btn-primary' : 'btn-secondary'}
+              onClick={handleFollowClick}
+              disabled={followBusy || (Boolean(account) && !details?.id)}
+              title={
+                !account
+                  ? 'Sign in with Twitch to follow channels'
+                  : isFollowing
+                    ? 'Click to unfollow on Twitch'
+                    : 'Follow this channel on Twitch'
               }
-              title="Saved locally only (no Twitch login required)"
             >
-              <Heart size={14} fill={isFav ? 'currentColor' : 'none'} />
-              {isFav ? 'Favorited' : 'Favorite'}
+              <Heart size={14} fill={isFollowing ? 'currentColor' : 'none'} />
+              {followBusy ? '...' : isFollowing ? 'Following' : 'Follow'}
             </button>
             <button
               className="btn-secondary"
@@ -255,6 +304,17 @@ export const WatchView: React.FC<WatchViewProps> = ({
             )}
           </div>
         </div>
+
+        {followNotice && (
+          <div className="follow-notice-bar">
+            <span>{followNotice}</span>
+            {needsReauth && (
+              <button className="btn-primary" style={{ padding: '4px 10px', fontSize: 12 }} onClick={onOpenLogin}>
+                Sign in again
+              </button>
+            )}
+          </div>
+        )}
 
         {details && details.vods.length > 0 && (
           <div className="page-container" style={{ paddingTop: 18 }}>

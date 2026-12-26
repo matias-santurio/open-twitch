@@ -23,10 +23,8 @@ import type {
   AppSettings,
   AppView,
   AuthAccount,
-  FavoriteChannel,
   FollowedChannelsResponse,
   ShieldStats,
-  StreamCard,
   WatchHistoryEntry,
 } from './types';
 import { formatViewers } from './utils/format';
@@ -58,8 +56,6 @@ export const App: React.FC = () => {
   const [multiChannels, setMultiChannels] = useState<string[]>([]);
 
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [favorites, setFavorites] = useState<FavoriteChannel[]>([]);
-  const [favLiveMap, setFavLiveMap] = useState<Record<string, StreamCard>>({});
   const [history, setHistory] = useState<WatchHistoryEntry[]>([]);
   const [shieldStats, setShieldStats] = useState<ShieldStats | null>(null);
 
@@ -94,26 +90,12 @@ export const App: React.FC = () => {
     try {
       const state = await api.getPersistedState();
       setSettings(state.settings);
-      setFavorites(state.favorites);
       setHistory(state.history);
       setAccount(state.account);
       return state.account;
     } catch {
       // Running in pure Vite preview without Tauri runtime
       return null;
-    }
-  }, []);
-
-  const refreshFavStatus = useCallback(async () => {
-    try {
-      const list = await api.getFavoritesStatus();
-      const map: Record<string, StreamCard> = {};
-      for (const s of list) {
-        map[s.login.toLowerCase()] = s;
-      }
-      setFavLiveMap(map);
-    } catch {
-      // Ignore offline errors
     }
   }, []);
 
@@ -128,20 +110,18 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     refreshPersisted().then((acct) => {
-      refreshFavStatus();
       if (acct) refreshFollowed(true);
     });
     refreshStats();
-  }, [refreshPersisted, refreshFavStatus, refreshFollowed, refreshStats]);
+  }, [refreshPersisted, refreshFollowed, refreshStats]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      refreshFavStatus();
       refreshStats();
       if (account) refreshFollowed(true);
     }, 30_000);
     return () => window.clearInterval(timer);
-  }, [account, refreshFavStatus, refreshStats, refreshFollowed]);
+  }, [account, refreshStats, refreshFollowed]);
 
   useEffect(() => {
     if (!accountMenuOpen) return;
@@ -195,15 +175,13 @@ export const App: React.FC = () => {
     closeMobileSidebar();
   };
 
-  const handleToggleFavorite = async (login: string, displayName: string, avatarUrl: string) => {
-    try {
-      const next = await api.toggleFavorite(login, displayName, avatarUrl);
-      setFavorites(next);
-      refreshFavStatus();
-    } catch {
-      // Ignore
-    }
-  };
+  const handleToggleFollow = useCallback(
+    async (broadcasterId: string, follow: boolean) => {
+      await api.setChannelFollow(broadcasterId, follow);
+      refreshFollowed(true);
+    },
+    [refreshFollowed],
+  );
 
   const handleAddToMultistream = (login: string) => {
     const clean = login.trim().toLowerCase();
@@ -220,16 +198,6 @@ export const App: React.FC = () => {
     setActiveSearch(searchInput);
     setView('browse');
   };
-
-  // Sort favorites: live channels first (by viewer count), then offline
-  const sortedFavorites = [...favorites].sort((a, b) => {
-    const sa = favLiveMap[a.login];
-    const sb = favLiveMap[b.login];
-    const liveA = sa?.isLive ? 1 : 0;
-    const liveB = sb?.isLive ? 1 : 0;
-    if (liveA !== liveB) return liveB - liveA;
-    return (sb?.viewerCount || 0) - (sa?.viewerCount || 0);
-  });
 
   return (
     <div className="app-shell">
@@ -556,55 +524,6 @@ export const App: React.FC = () => {
               </>
             )}
           </div>
-
-          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
-            {!sidebarCollapsed && (
-              <div className="section-label">
-                <span>Local Favorites</span>
-                <span>{favorites.length}</span>
-              </div>
-            )}
-            {sortedFavorites.length === 0 && !sidebarCollapsed && (
-              <div style={{ padding: '6px 10px', fontSize: 12, color: 'var(--text-muted)' }}>
-                Favorite channels appear here with live status — no Twitch account needed.
-              </div>
-            )}
-            {sortedFavorites.map((fav) => {
-              const liveInfo = favLiveMap[fav.login];
-              const isLive = Boolean(liveInfo?.isLive);
-              return (
-                <button
-                  key={fav.login}
-                  className="fav-item"
-                  onClick={() => openChannel(fav.login)}
-                  title={`${fav.displayName}${isLive ? ` — ${liveInfo?.gameName} (${formatViewers(liveInfo?.viewerCount || 0)})` : ' (Offline)'}`}
-                >
-                  <img
-                    src={fav.avatarUrl || liveInfo?.avatarUrl || ''}
-                    alt={fav.displayName}
-                    className="fav-avatar"
-                    style={{ opacity: isLive ? 1 : 0.45 }}
-                  />
-                  {!sidebarCollapsed && (
-                    <>
-                      <div className="fav-info">
-                        <div className="fav-name">{fav.displayName}</div>
-                        <div className="fav-game">
-                          {isLive ? liveInfo?.gameName || 'Live' : 'Offline'}
-                        </div>
-                      </div>
-                      {isLive && (
-                        <div className="fav-viewers">
-                          <span className="live-dot" />
-                          <span>{formatViewers(liveInfo?.viewerCount || 0)}</span>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </button>
-              );
-            })}
-          </div>
         </aside>
 
         <main className="content-pane">
@@ -641,10 +560,12 @@ export const App: React.FC = () => {
             <WatchView
               target={watchTarget}
               settings={settings}
-              favorites={favorites}
+              account={account}
+              followed={followed}
               shieldStats={shieldStats}
               onBack={() => setView('browse')}
-              onToggleFavorite={handleToggleFavorite}
+              onToggleFollow={handleToggleFollow}
+              onOpenLogin={() => setLoginModalOpen(true)}
               onSelectTarget={openTarget}
               onAddToMultistream={handleAddToMultistream}
               onHistoryUpdated={refreshPersisted}

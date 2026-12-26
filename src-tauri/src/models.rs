@@ -50,6 +50,8 @@ pub struct ChannelDetails {
     pub avatar_url: String,
     pub followers_count: u64,
     pub is_live: bool,
+    #[serde(default)]
+    pub is_following: bool,
     pub stream: Option<StreamCard>,
     pub vods: Vec<VodCard>,
 }
@@ -107,15 +109,6 @@ pub struct WatchHistoryEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FavoriteChannel {
-    pub login: String,
-    pub display_name: String,
-    pub avatar_url: String,
-    pub added_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TwitchAuth {
     pub access_token: String,
     #[serde(default)]
@@ -151,7 +144,6 @@ impl From<&TwitchAuth> for AuthAccount {
 #[serde(rename_all = "camelCase")]
 pub struct PersistedState {
     pub settings: AppSettings,
-    pub favorites: Vec<FavoriteChannel>,
     pub history: Vec<WatchHistoryEntry>,
     #[serde(default)]
     pub auth: Option<TwitchAuth>,
@@ -162,7 +154,6 @@ pub struct PersistedState {
 #[serde(rename_all = "camelCase")]
 pub struct PersistedStateView {
     pub settings: AppSettings,
-    pub favorites: Vec<FavoriteChannel>,
     pub history: Vec<WatchHistoryEntry>,
     pub account: Option<AuthAccount>,
 }
@@ -171,7 +162,6 @@ impl From<&PersistedState> for PersistedStateView {
     fn from(state: &PersistedState) -> Self {
         Self {
             settings: state.settings.clone(),
-            favorites: state.favorites.clone(),
             history: state.history.clone(),
             account: state.auth.as_ref().map(AuthAccount::from),
         }

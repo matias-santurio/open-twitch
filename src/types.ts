@@ -40,6 +40,7 @@ export interface ChannelDetails {
   avatarUrl: string;
   followersCount: number;
   isLive: boolean;
+  isFollowing: boolean;
   stream: StreamCard | null;
   vods: VodCard[];
 }
@@ -72,13 +73,6 @@ export interface WatchHistoryEntry {
   positionSeconds: number;
   durationSeconds: number;
   lastWatchedAt: number;
-}
-
-export interface FavoriteChannel {
-  login: string;
-  displayName: string;
-  avatarUrl: string;
-  addedAt: number;
 }
 
 export interface AuthAccount {
@@ -124,7 +118,6 @@ export interface SearchResults {
 
 export interface PersistedState {
   settings: AppSettings;
-  favorites: FavoriteChannel[];
   history: WatchHistoryEntry[];
   account: AuthAccount | null;
 }

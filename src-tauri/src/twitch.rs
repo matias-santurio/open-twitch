@@ -13,7 +13,7 @@ pub const TWITCH_CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 /// Used strictly for optional user login (reading followed channels).
 /// Never sent to Usher HLS playback or custom proxies.
 pub const TWITCH_AUTH_CLIENT_ID: &str = "ue6666qo983tsx6so1t0vnawi233wa";
-pub const TWITCH_AUTH_SCOPES: &str = "user:read:follows";
+pub const TWITCH_AUTH_SCOPES: &str = "user:read:follows user_follows_edit";
 pub const TWITCH_OAUTH_DEVICE_URL: &str = "https://id.twitch.tv/oauth2/device";
 pub const TWITCH_OAUTH_TOKEN_URL: &str = "https://id.twitch.tv/oauth2/token";
 pub const TWITCH_OAUTH_REVOKE_URL: &str = "https://id.twitch.tv/oauth2/revoke";
@@ -694,7 +694,7 @@ pub async fn search_twitch(client: &Client, term: &str) -> Result<SearchResults,
             if logins_to_lookup.is_empty() {
                 Ok(Vec::new())
             } else {
-                fetch_favorites_live_status(client, &logins_to_lookup).await
+                fetch_users_live_status(client, &logins_to_lookup).await
             }
         }
     );
@@ -745,7 +745,8 @@ pub async fn search_channels(client: &Client, term: &str) -> Result<Vec<StreamCa
 pub async fn fetch_channel_details(
     client: &Client,
     login: &str,
-) -> Result<ChannelDetails, String> {
+    auth: Option<&TwitchAuth>,
+) -> Result<(ChannelDetails, Option<TwitchAuth>), String> {
     let clean_login = login.trim().to_lowercase();
     if clean_login.is_empty() {
         return Err("Channel login is empty".to_string());
@@ -760,6 +761,11 @@ pub async fn fetch_channel_details(
                 description
                 profileImageURL(width: 150)
                 followers { totalCount }
+                self {
+                    follower {
+                        followedAt
+                    }
+                }
                 stream {
                     id
                     title
@@ -786,16 +792,40 @@ pub async fn fetch_channel_details(
         }
     "#;
 
-    let v = gql_request(
-        client,
-        json!({ "query": query, "variables": { "login": clean_login } }),
-    )
-    .await?;
+    let payload = json!({ "query": query, "variables": { "login": clean_login } });
+    let mut refreshed_auth: Option<TwitchAuth> = None;
+
+    let v = if let Some(a) = auth {
+        match gql_auth_request(client, &a.access_token, payload.clone()).await {
+            Ok(val) => val,
+            Err(ref e) if e == "UNAUTHORIZED" => {
+                if let Ok(next) = refresh_auth_token(client, a).await {
+                    match gql_auth_request(client, &next.access_token, payload.clone()).await {
+                        Ok(val) => {
+                            refreshed_auth = Some(next);
+                            val
+                        }
+                        Err(_) => gql_request(client, payload).await?,
+                    }
+                } else {
+                    gql_request(client, payload).await?
+                }
+            }
+            Err(_) => gql_request(client, payload).await?,
+        }
+    } else {
+        gql_request(client, payload).await?
+    };
 
     let user = v
         .pointer("/data/user")
         .filter(|u| !u.is_null())
         .ok_or_else(|| format!("Channel '{}' not found", clean_login))?;
+
+    let is_following = user
+        .pointer("/self/follower")
+        .map(|f| !f.is_null())
+        .unwrap_or(false);
 
     let id = user.get("id").and_then(|s| s.as_str()).unwrap_or("").to_string();
     let login = user
@@ -917,20 +947,24 @@ pub async fn fetch_channel_details(
         })
         .unwrap_or_default();
 
-    Ok(ChannelDetails {
-        id,
-        login,
-        display_name,
-        description,
-        avatar_url,
-        followers_count,
-        is_live: stream.is_some(),
-        stream,
-        vods,
-    })
+    Ok((
+        ChannelDetails {
+            id,
+            login,
+            display_name,
+            description,
+            avatar_url,
+            followers_count,
+            is_live: stream.is_some(),
+            is_following,
+            stream,
+            vods,
+        },
+        refreshed_auth,
+    ))
 }
 
-pub async fn fetch_favorites_live_status(
+pub async fn fetch_users_live_status(
     client: &Client,
     logins: &[String],
 ) -> Result<Vec<StreamCard>, String> {
@@ -1753,7 +1787,7 @@ async fn fetch_followed_via_helix(
         .filter_map(|r| r.get("user_login").and_then(|s| s.as_str()).map(|s| s.to_string()))
         .collect();
     let avatar_map: HashMap<String, String> = if !live_login_list.is_empty() {
-        fetch_favorites_live_status(client, &live_login_list)
+        fetch_users_live_status(client, &live_login_list)
             .await
             .unwrap_or_default()
             .into_iter()
@@ -1909,6 +1943,120 @@ pub async fn fetch_followed_channels(
     }
 }
 
+async fn mutate_follow_once(
+    client: &Client,
+    access_token: &str,
+    target_id: &str,
+    follow: bool,
+) -> Result<(), String> {
+    let payload = if follow {
+        json!({
+            "query": r#"
+                mutation FollowUser($targetID: ID!) {
+                    followUser(input: { targetID: $targetID, disableNotifications: false }) {
+                        follow {
+                            user { id }
+                        }
+                        error {
+                            code
+                        }
+                    }
+                }
+            "#,
+            "variables": { "targetID": target_id }
+        })
+    } else {
+        json!({
+            "query": r#"
+                mutation UnfollowUser($targetID: ID!) {
+                    unfollowUser(input: { targetID: $targetID }) {
+                        follow {
+                            user { id }
+                        }
+                    }
+                }
+            "#,
+            "variables": { "targetID": target_id }
+        })
+    };
+
+    let v = gql_auth_request(client, access_token, payload).await?;
+
+    if let Some(errors) = v.get("errors").and_then(|e| e.as_array()) {
+        if let Some(first) = errors.first() {
+            let msg = first
+                .get("message")
+                .and_then(|s| s.as_str())
+                .unwrap_or("Twitch follow request failed");
+            let code = first
+                .pointer("/extensions/code")
+                .and_then(|s| s.as_str())
+                .unwrap_or("");
+            let lower = format!("{} {}", msg, code).to_lowercase();
+            if lower.contains("unauthenticated") || lower.contains("invalid oauth") {
+                return Err("UNAUTHORIZED".to_string());
+            }
+            if lower.contains("forbidden")
+                || lower.contains("unauthorized")
+                || lower.contains("scope")
+                || lower.contains("permission")
+            {
+                return Err(
+                    "REAUTH_REQUIRED: Please sign out and sign in again to grant Twitch follow permissions."
+                        .to_string(),
+                );
+            }
+            return Err(format!("Twitch rejected follow update: {}", msg));
+        }
+    }
+
+    if follow {
+        if let Some(err_code) = v
+            .pointer("/data/followUser/error/code")
+            .and_then(|s| s.as_str())
+        {
+            return Err(format!("Could not follow channel ({})", err_code));
+        }
+        if v.pointer("/data/followUser/follow").map(|f| f.is_null()).unwrap_or(true) {
+            return Err(
+                "REAUTH_REQUIRED: Please sign out and sign in again to grant Twitch follow permissions."
+                    .to_string(),
+            );
+        }
+    } else if v.pointer("/data/unfollowUser").map(|f| f.is_null()).unwrap_or(true) {
+        return Err(
+            "REAUTH_REQUIRED: Please sign out and sign in again to grant Twitch follow permissions."
+                .to_string(),
+        );
+    }
+
+    Ok(())
+}
+
+/// Follow or unfollow a Twitch channel by broadcaster ID for the signed-in user.
+/// Transparently refreshes the OAuth token if expired and returns the updated `TwitchAuth`.
+pub async fn set_channel_follow(
+    client: &Client,
+    auth: &TwitchAuth,
+    target_id: &str,
+    follow: bool,
+) -> Result<Option<TwitchAuth>, String> {
+    let clean_id = target_id.trim();
+    if clean_id.is_empty() {
+        return Err("Missing broadcaster ID".to_string());
+    }
+
+    match mutate_follow_once(client, &auth.access_token, clean_id, follow).await {
+        Ok(()) => Ok(None),
+        Err(ref e) if e == "UNAUTHORIZED" => {
+            let refreshed = refresh_auth_token(client, auth).await?;
+            mutate_follow_once(client, &refreshed.access_token, clean_id, follow).await?;
+            Ok(Some(refreshed))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod unit_tests {
     use super::*;
@@ -2001,7 +2149,7 @@ mod live_tests {
         println!("Top categories returned: {}", cats.len());
         assert!(!cats.is_empty());
 
-        let details = fetch_channel_details(&client, &first.login)
+        let (details, _) = fetch_channel_details(&client, &first.login, None)
             .await
             .expect("fetch_channel_details failed");
         println!(

@@ -4,13 +4,12 @@ pub mod models;
 pub mod storage;
 pub mod twitch;
 
-use chrono::Utc;
 use emotes::EmoteCache;
 use hls_proxy::ProxyState;
 use models::{
     AppSettings, AuthAccount, CategoryCard, ChannelDetails, DeviceAuthPollResult, DeviceAuthStart,
-    EmoteItem, FavoriteChannel, FollowedChannelsResponse, PersistedState, PersistedStateView,
-    PlaybackTarget, SearchResults, ShieldStats, StreamCard, WatchHistoryEntry,
+    EmoteItem, FollowedChannelsResponse, PersistedState, PersistedStateView, PlaybackTarget,
+    SearchResults, ShieldStats, StreamCard, WatchHistoryEntry,
 };
 use reqwest::Client;
 use std::collections::HashMap;
@@ -181,16 +180,47 @@ async fn get_channel_details(
     state: State<'_, AppState>,
     login: String,
 ) -> Result<ChannelDetails, String> {
-    twitch::fetch_channel_details(&state.client, &login).await
+    let auth = {
+        let guard = state.persisted.read().await;
+        guard.auth.clone()
+    };
+    let (details, refreshed_auth) =
+        twitch::fetch_channel_details(&state.client, &login, auth.as_ref()).await?;
+    if let Some(updated) = refreshed_auth {
+        let snapshot = {
+            let mut guard = state.persisted.write().await;
+            guard.auth = Some(updated);
+            guard.clone()
+        };
+        let _ = storage::save_state(&state.data_dir, &snapshot);
+    }
+    Ok(details)
 }
 
 #[tauri::command]
-async fn get_favorites_status(state: State<'_, AppState>) -> Result<Vec<StreamCard>, String> {
-    let logins: Vec<String> = {
+async fn set_channel_follow(
+    state: State<'_, AppState>,
+    broadcaster_id: String,
+    follow: bool,
+) -> Result<(), String> {
+    let auth = {
         let guard = state.persisted.read().await;
-        guard.favorites.iter().map(|f| f.login.clone()).collect()
+        guard.auth.clone()
     };
-    twitch::fetch_favorites_live_status(&state.client, &logins).await
+    let Some(auth) = auth else {
+        return Err("AUTH_REQUIRED: Sign in with Twitch to follow channels.".to_string());
+    };
+    let refreshed_auth =
+        twitch::set_channel_follow(&state.client, &auth, &broadcaster_id, follow).await?;
+    if let Some(updated) = refreshed_auth {
+        let snapshot = {
+            let mut guard = state.persisted.write().await;
+            guard.auth = Some(updated);
+            guard.clone()
+        };
+        let _ = storage::save_state(&state.data_dir, &snapshot);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -277,35 +307,6 @@ async fn update_settings(
     };
     storage::save_state(&state.data_dir, &snapshot)?;
     Ok(settings)
-}
-
-#[tauri::command]
-async fn toggle_favorite(
-    state: State<'_, AppState>,
-    login: String,
-    display_name: String,
-    avatar_url: String,
-) -> Result<Vec<FavoriteChannel>, String> {
-    let clean = login.trim().to_lowercase();
-    let snapshot = {
-        let mut guard = state.persisted.write().await;
-        if let Some(idx) = guard.favorites.iter().position(|f| f.login == clean) {
-            guard.favorites.remove(idx);
-        } else {
-            guard.favorites.insert(
-                0,
-                FavoriteChannel {
-                    login: clean,
-                    display_name,
-                    avatar_url,
-                    added_at: Utc::now().timestamp(),
-                },
-            );
-        }
-        guard.clone()
-    };
-    storage::save_state(&state.data_dir, &snapshot)?;
-    Ok(snapshot.favorites)
 }
 
 #[tauri::command]
@@ -399,7 +400,7 @@ pub fn run() {
             search_channels,
             search_twitch,
             get_channel_details,
-            get_favorites_status,
+            set_channel_follow,
             start_twitch_login,
             poll_twitch_login,
             logout_twitch,
@@ -411,7 +412,6 @@ pub fn run() {
             get_shield_stats,
             get_persisted_state,
             update_settings,
-            toggle_favorite,
             record_watch_history,
             clear_watch_history,
             set_fullscreen,

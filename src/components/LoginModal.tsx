@@ -117,8 +117,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onLoggedIn }) =
         </div>
 
         <p style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-          Connect your Twitch account to see your live followed channels instantly.
-          Authorization happens directly on Twitch — OpenTwitch never sees your password.
+          Connect your Twitch account to see your live followed channels and follow or unfollow
+          channels directly. Authorization happens on Twitch — OpenTwitch never sees your password.
         </p>
 
         {status === 'loading' && (
@@ -169,8 +169,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onLoggedIn }) =
         <div className="modal-privacy-note">
           <ShieldCheck size={14} color="var(--success)" style={{ flexShrink: 0, marginTop: 1 }} />
           <span>
-            Read-only scope (<code>user:read:follows</code>). Your token is stored only on this device
-            and is never sent to HLS playback proxies.
+            Scopes: <code>user:read:follows</code> and <code>user_follows_edit</code>. Your token
+            is stored only on this device and is never sent to HLS playback proxies.
           </span>
         </div>
       </div>

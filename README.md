@@ -23,19 +23,19 @@ An open-source, privacy-first Twitch client for **Windows, macOS, Linux, and And
 ## Why OpenTwitch?
 
 - **100% Open Source & Auditable:** Plain Rust + TypeScript built directly in public GitHub Actions. No obfuscated V8 bytecode (`bytenode`), no opaque payloads, no GitHub StarGate locks.
-- **Zero Third-Party Telemetry or Sync Servers:** Watch history, VOD resume positions, local favorites, and settings stay strictly on your device (`opentwitch-state.json` in your OS app data directory).
-- **Zero Credential Exposure:** Browse live streams, watch VODs, and read live chat anonymously. Optional Twitch sign-in uses OAuth 2.0 Device Code Flow (read-only `user:read:follows`), stays strictly local, and is **never** sent to HLS playback or proxy endpoints.
+- **Zero Third-Party Telemetry or Sync Servers:** Watch history, VOD resume positions, and settings stay strictly on your device (`opentwitch-state.json` in your OS app data directory).
+- **Zero Credential Exposure:** Browse live streams, watch VODs, and read live chat anonymously. Optional Twitch sign-in uses OAuth 2.0 Device Code Flow (`user:read:follows` + `user_follows_edit`), stays strictly local, and is **never** sent to HLS playback or proxy endpoints.
 - **Lightweight Rust Backend:** Much lower RAM usage and smaller binary size than Electron wrappers.
 
 ## Features
 
 - **Local Rust Loopback HLS Proxy (`127.0.0.1`):** Handles CORS & Private Network Access cleanly, strips Twitch stitched-ad markers (`#EXT-X-DATERANGE`, `Amazon`/`stitched` segments), and supports automatic **Clean Fallback** switching via dual-token `embed` playlists or an optional user-supplied anonymous HLS proxy.
 - **SSRF-Hardened Proxy:** Only allows upstream requests to Twitch/CDN hosts (or your explicitly configured proxy host).
-- **Optional Twitch Login & Instant Followed Channels:** Sign in via `twitch.tv/activate` (no password entered in the app) to see live and offline followed channels immediately in the sidebar, home strip, and dedicated **Following** tab.
+- **Optional Twitch Login & Follow Management:** Sign in via `twitch.tv/activate` (no password entered in the app) to follow/unfollow channels directly on Twitch and see live and offline followed channels immediately in the sidebar, home strip, and dedicated **Following** tab.
 - **Category-First Search:** Search by game or category (e.g., `"deadlock"`, `"cs2"`, `"lol"`) to browse matching categories and dozens of live streams immediately, alongside matching channels.
 - **Rich `hls.js` Player:** Low-latency live mode, quality selector, mouse-wheel volume over video, Cinema Mode, true Fullscreen (`F`) with Android immersive mode, Mute (`M`), Play/Pause (`Space`/`K`), Picture-in-Picture, and Stats for Nerds.
 - **Live Chat with 7TV, BetterTTV, FrankerFaceZ & Native Twitch Emotes:** Anonymous read-only WebSocket connection to Twitch IRC with badge rendering and scroll-pause.
-- **Local Favorites & VOD Resume:** Pin favorite channels locally with live status indicators and viewer counts, and resume VODs right where you left off.
+- **Watch History & VOD Resume:** Track recently watched streams locally and resume VODs right where you left off.
 - **Multistream Grid:** Watch up to 4 live channels simultaneously with switchable chat.
 
 ## Install
