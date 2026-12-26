@@ -1,6 +1,6 @@
 use crate::models::{
     CategoryCard, ChannelDetails, DeviceAuthStart, FollowedChannel, FollowedChannelsResponse,
-    SearchResults, StreamCard, TwitchAuth, VodCard,
+    SearchResults, SidebarRecommendations, StreamCard, TwitchAuth, VodCard,
 };
 use rand::Rng;
 use reqwest::Client;
@@ -258,6 +258,9 @@ pub async fn fetch_top_categories(client: &Client, limit: u32) -> Result<Vec<Cat
                         displayName
                         viewersCount
                         boxArtURL(width: 285, height: 380)
+                        tags(tagType: CONTENT) {
+                            localizedName
+                        }
                     }
                 }
             }
@@ -277,32 +280,40 @@ pub async fn fetch_top_categories(client: &Client, limit: u32) -> Result<Vec<Cat
 
     let cats = edges
         .iter()
-        .filter_map(|edge| {
-            let n = edge.get("node")?;
-            let id = n.get("id")?.as_str()?.to_string();
-            let name = n.get("name")?.as_str()?.to_string();
-            let display_name = n
-                .get("displayName")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&name)
-                .to_string();
-            let viewers_count = n.get("viewersCount").and_then(|v| v.as_u64()).unwrap_or(0);
-            let box_art_url = format_thumb(
-                n.get("boxArtURL").and_then(|v| v.as_str()).unwrap_or(""),
-                285,
-                380,
-            );
-            Some(CategoryCard {
-                id,
-                name,
-                display_name,
-                viewers_count,
-                box_art_url,
-            })
-        })
+        .filter_map(|edge| edge.get("node").and_then(parse_category_node))
         .collect();
 
     Ok(cats)
+}
+
+pub async fn fetch_category_by_name(
+    client: &Client,
+    game_name: &str,
+) -> Result<Option<CategoryCard>, String> {
+    let clean = game_name.trim();
+    if clean.is_empty() {
+        return Ok(None);
+    }
+    let query = r#"
+        query CategoryByName($name: String!) {
+            game(name: $name) {
+                id
+                name
+                displayName
+                viewersCount
+                boxArtURL(width: 285, height: 380)
+                tags(tagType: CONTENT) {
+                    localizedName
+                }
+            }
+        }
+    "#;
+    let v = gql_request(
+        client,
+        json!({ "query": query, "variables": { "name": clean } }),
+    )
+    .await?;
+    Ok(v.pointer("/data/game").and_then(parse_category_node))
 }
 
 fn parse_category_node(n: &Value) -> Option<CategoryCard> {
@@ -319,12 +330,230 @@ fn parse_category_node(n: &Value) -> Option<CategoryCard> {
         285,
         380,
     );
+    let tags = n
+        .get("tags")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    t.get("localizedName")
+                        .and_then(|s| s.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+                .take(3)
+                .collect()
+        })
+        .unwrap_or_default();
     Some(CategoryCard {
         id,
         name,
         display_name,
         viewers_count,
         box_art_url,
+        tags,
+    })
+}
+
+pub(crate) fn merge_recommended_channels(
+    preferred_streams: Vec<StreamCard>,
+    top_streams: Vec<StreamCard>,
+    exclude_logins: &[String],
+    limit: usize,
+) -> Vec<StreamCard> {
+    let excluded: HashSet<String> = exclude_logins
+        .iter()
+        .map(|l| l.trim().to_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut result: Vec<StreamCard> = Vec::new();
+
+    // Prioritize up to half of the initial slots from preferred games so recommendations
+    // reflect the user's interests while still showing popular live streams.
+    let preferred_cap = (limit / 2).max(4);
+    let mut preferred_added = 0usize;
+
+    for stream in preferred_streams {
+        if result.len() >= limit || preferred_added >= preferred_cap {
+            break;
+        }
+        let key = stream.login.to_lowercase();
+        if !stream.is_live || excluded.contains(&key) || !seen.insert(key) {
+            continue;
+        }
+        result.push(stream);
+        preferred_added += 1;
+    }
+
+    for stream in top_streams {
+        if result.len() >= limit {
+            break;
+        }
+        let key = stream.login.to_lowercase();
+        if !stream.is_live || excluded.contains(&key) || !seen.insert(key) {
+            continue;
+        }
+        result.push(stream);
+    }
+
+    result
+}
+
+pub(crate) fn merge_recommended_categories(
+    preferred_games: &[String],
+    preferred_fetched: Vec<CategoryCard>,
+    top_categories: Vec<CategoryCard>,
+    limit: usize,
+) -> Vec<CategoryCard> {
+    let mut by_key: HashMap<String, CategoryCard> = HashMap::new();
+    for cat in top_categories.iter().chain(preferred_fetched.iter()) {
+        by_key
+            .entry(cat.name.to_lowercase())
+            .or_insert_with(|| cat.clone());
+    }
+
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut result: Vec<CategoryCard> = Vec::new();
+
+    let mut push_unique = |cat: CategoryCard| {
+        if result.len() >= limit {
+            return;
+        }
+        let name_key = cat.name.to_lowercase();
+        if !seen_names.insert(name_key) {
+            return;
+        }
+        if !cat.id.is_empty() && !seen_ids.insert(cat.id.clone()) {
+            return;
+        }
+        result.push(cat);
+    };
+
+    for game in preferred_games {
+        let key = game.trim().to_lowercase();
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(cat) = by_key.get(&key) {
+            if cat.viewers_count > 0 {
+                push_unique(cat.clone());
+            }
+        }
+    }
+
+    for cat in top_categories {
+        if cat.viewers_count > 0 {
+            push_unique(cat);
+        }
+    }
+
+    result
+}
+
+/// Fetches anonymous recommended live channels and categories for the sidebar.
+/// Personalizes ordering strictly on-device using local preferred game names (never sends OAuth tokens).
+pub async fn fetch_sidebar_recommendations(
+    client: &Client,
+    preferred_games: &[String],
+    exclude_logins: &[String],
+    channels_limit: u32,
+    categories_limit: u32,
+) -> Result<SidebarRecommendations, String> {
+    let ch_limit = channels_limit.clamp(6, 30) as usize;
+    let cat_limit = categories_limit.clamp(6, 30) as usize;
+
+    let mut clean_games: Vec<String> = Vec::new();
+    let mut seen_games: HashSet<String> = HashSet::new();
+    for g in preferred_games {
+        let trimmed = g.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen_games.insert(trimmed.to_lowercase()) {
+            clean_games.push(trimmed.to_string());
+        }
+        if clean_games.len() >= 3 {
+            break;
+        }
+    }
+
+    let g0 = clean_games.first().cloned();
+    let g1 = clean_games.get(1).cloned();
+    let g2 = clean_games.get(2).cloned();
+    let g0_streams = g0.clone();
+    let g1_streams = g1.clone();
+
+    let (top_streams_res, top_cats_res, pref_s0, pref_s1, pref_c0, pref_c1, pref_c2) = tokio::join!(
+        fetch_top_streams(client, (ch_limit as u32 + 12).min(40), None),
+        fetch_top_categories(client, (cat_limit as u32 + 6).min(36)),
+        async {
+            if let Some(game) = g0_streams {
+                fetch_top_streams(client, 6, Some(game)).await.unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        },
+        async {
+            if let Some(game) = g1_streams {
+                fetch_top_streams(client, 6, Some(game)).await.unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        },
+        async {
+            if let Some(game) = g0 {
+                fetch_category_by_name(client, &game).await.ok().flatten()
+            } else {
+                None
+            }
+        },
+        async {
+            if let Some(game) = g1 {
+                fetch_category_by_name(client, &game).await.ok().flatten()
+            } else {
+                None
+            }
+        },
+        async {
+            if let Some(game) = g2 {
+                fetch_category_by_name(client, &game).await.ok().flatten()
+            } else {
+                None
+            }
+        },
+    );
+
+    let top_streams = top_streams_res?;
+    let top_cats = top_cats_res?;
+
+    // Interleave preferred game streams so no single game dominates all preferred slots
+    let mut preferred_streams = Vec::new();
+    let max_pref = pref_s0.len().max(pref_s1.len());
+    for i in 0..max_pref {
+        if let Some(s) = pref_s0.get(i) {
+            preferred_streams.push(s.clone());
+        }
+        if let Some(s) = pref_s1.get(i) {
+            preferred_streams.push(s.clone());
+        }
+    }
+
+    let preferred_cats: Vec<CategoryCard> = [pref_c0, pref_c1, pref_c2]
+        .into_iter()
+        .flatten()
+        .collect();
+
+    let channels =
+        merge_recommended_channels(preferred_streams, top_streams, exclude_logins, ch_limit);
+    let categories =
+        merge_recommended_categories(&clean_games, preferred_cats, top_cats, cat_limit);
+
+    Ok(SidebarRecommendations {
+        channels,
+        categories,
     })
 }
 
@@ -409,6 +638,9 @@ pub async fn search_categories(
                         displayName
                         viewersCount
                         boxArtURL(width: 285, height: 380)
+                        tags(tagType: CONTENT) {
+                            localizedName
+                        }
                     }
                 }
             }
@@ -2089,7 +2321,82 @@ mod unit_tests {
             display_name: name.to_string(),
             viewers_count: viewers,
             box_art_url: String::new(),
+            tags: Vec::new(),
         }
+    }
+
+    fn stream(login: &str, game: &str, viewers: u64) -> StreamCard {
+        StreamCard {
+            broadcaster_id: login.to_string(),
+            login: login.to_string(),
+            display_name: login.to_string(),
+            title: "Live".to_string(),
+            game_name: game.to_string(),
+            viewer_count: viewers,
+            thumbnail_url: String::new(),
+            avatar_url: String::new(),
+            started_at: String::new(),
+            is_live: true,
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn parses_category_content_tags() {
+        let node = json!({
+            "id": "509658",
+            "name": "Just Chatting",
+            "displayName": "Just Chatting",
+            "viewersCount": 215349,
+            "boxArtURL": "https://example.com/{width}x{height}.jpg",
+            "tags": [
+                { "localizedName": "IRL" },
+                { "localizedName": "Talk Show" }
+            ]
+        });
+        let parsed = parse_category_node(&node).expect("should parse category");
+        assert_eq!(parsed.tags, vec!["IRL".to_string(), "Talk Show".to_string()]);
+    }
+
+    #[test]
+    fn merges_recommended_channels_excluding_followed_and_deduplicating() {
+        let preferred = vec![
+            stream("brenkpop", "SMITE", 9),
+            stream("already_followed", "SMITE", 500),
+            stream("ghosty_k7", "SMITE", 5),
+        ];
+        let top = vec![
+            stream("brenkpop", "SMITE", 9),
+            stream("pikabooirl", "World of Warcraft", 11095),
+            stream("shroud", "Deadlock", 15000),
+        ];
+        let merged = merge_recommended_channels(
+            preferred,
+            top,
+            &["ALREADY_FOLLOWED".to_string()],
+            4,
+        );
+        let logins: Vec<&str> = merged.iter().map(|s| s.login.as_str()).collect();
+        assert_eq!(logins, vec!["brenkpop", "ghosty_k7", "pikabooirl", "shroud"]);
+    }
+
+    #[test]
+    fn merges_recommended_categories_prioritizing_preferred_games() {
+        let mut smite = cat("1", "SMITE", 68);
+        smite.tags = vec!["RPG".to_string()];
+        let top = vec![
+            cat("2", "Just Chatting", 215349),
+            cat("3", "Deadlock", 9472),
+            cat("4", "Dead Game", 0),
+        ];
+        let merged = merge_recommended_categories(
+            &["SMITE".to_string(), "Deadlock".to_string()],
+            vec![smite],
+            top,
+            3,
+        );
+        let names: Vec<&str> = merged.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["SMITE", "Deadlock", "Just Chatting"]);
     }
 
     #[test]

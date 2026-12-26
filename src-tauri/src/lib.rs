@@ -10,7 +10,8 @@ use hls_proxy::ProxyState;
 use models::{
     AppSettings, AuthAccount, CategoryCard, ChannelDetails, DeviceAuthPollResult, DeviceAuthStart,
     DownloadedUpdate, EmoteItem, FollowedChannelsResponse, PersistedState, PersistedStateView,
-    PlaybackTarget, SearchResults, ShieldStats, StreamCard, UpdateInfo, WatchHistoryEntry,
+    PlaybackTarget, SearchResults, ShieldStats, SidebarRecommendations, StreamCard, UpdateInfo,
+    WatchHistoryEntry,
 };
 use reqwest::Client;
 use std::collections::HashMap;
@@ -44,6 +45,26 @@ async fn get_top_categories(
     limit: Option<u32>,
 ) -> Result<Vec<CategoryCard>, String> {
     twitch::fetch_top_categories(&state.client, limit.unwrap_or(20)).await
+}
+
+#[tauri::command]
+async fn get_sidebar_recommendations(
+    state: State<'_, AppState>,
+    preferred_games: Option<Vec<String>>,
+    exclude_logins: Option<Vec<String>>,
+    channels_limit: Option<u32>,
+    categories_limit: Option<u32>,
+) -> Result<SidebarRecommendations, String> {
+    let games = preferred_games.unwrap_or_default();
+    let excluded = exclude_logins.unwrap_or_default();
+    twitch::fetch_sidebar_recommendations(
+        &state.client,
+        &games,
+        &excluded,
+        channels_limit.unwrap_or(18),
+        categories_limit.unwrap_or(18),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -423,6 +444,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_top_streams,
             get_top_categories,
+            get_sidebar_recommendations,
             search_channels,
             search_twitch,
             get_channel_details,

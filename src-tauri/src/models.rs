@@ -38,6 +38,8 @@ pub struct CategoryCard {
     pub display_name: String,
     pub viewers_count: u64,
     pub box_art_url: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,6 +220,13 @@ pub struct SearchResults {
     pub matched_category: Option<CategoryCard>,
     pub category_streams: Vec<StreamCard>,
     pub channels: Vec<StreamCard>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SidebarRecommendations {
+    pub channels: Vec<StreamCard>,
+    pub categories: Vec<CategoryCard>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

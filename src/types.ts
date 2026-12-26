@@ -30,6 +30,7 @@ export interface CategoryCard {
   displayName: string;
   viewersCount: number;
   boxArtUrl: string;
+  tags?: string[];
 }
 
 export interface ChannelDetails {
@@ -115,6 +116,11 @@ export interface SearchResults {
   matchedCategory: CategoryCard | null;
   categoryStreams: StreamCard[];
   channels: StreamCard[];
+}
+
+export interface SidebarRecommendations {
+  channels: StreamCard[];
+  categories: CategoryCard[];
 }
 
 export interface PersistedState {

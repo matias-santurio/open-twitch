@@ -279,6 +279,66 @@ button {
   background: var(--bg-hover);
 }
 
+.fav-item.active {
+  background: var(--accent-soft);
+}
+
+.sidebar-section {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.sidebar-cat-art {
+  width: 26px;
+  height: 35px;
+  border-radius: 4px;
+  object-fit: cover;
+  background: var(--bg-elevated);
+  flex-shrink: 0;
+}
+
+.sidebar-cat-art-fallback {
+  display: grid;
+  place-items: center;
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+}
+
+.sidebar-more-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px 2px;
+}
+
+.sidebar-more-btn {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-hover);
+  padding: 4px 2px;
+  border-radius: var(--radius-sm);
+  transition: color 0.12s;
+}
+
+.sidebar-more-btn:hover {
+  color: #c39bff;
+  text-decoration: underline;
+}
+
+.sidebar-more-btn.muted {
+  color: var(--text-muted);
+}
+
+.sidebar-more-btn.muted:hover {
+  color: var(--text-secondary);
+}
+
+.sidebar.collapsed .fav-item {
+  justify-content: center;
+  padding: 6px 4px;
+}
+
 .fav-avatar {
   width: 28px;
   height: 28px;
@@ -1456,6 +1516,17 @@ button {
     z-index: 40;
     width: min(260px, 80vw);
     box-shadow: 4px 0 24px rgba(0, 0, 0, 0.55);
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .sidebar .fav-item {
+    min-height: 42px;
+    padding: 7px 10px;
+  }
+
+  .sidebar-more-btn {
+    padding: 8px 4px;
+    font-size: 13px;
   }
 
   .sidebar.collapsed {

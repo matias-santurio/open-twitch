@@ -236,6 +236,11 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
               </button>
             </>
           )}
+          {!trimmedQuery && selectedCategory && (
+            <button className="btn-secondary" onClick={() => onSelectCategory(null)}>
+              <X size={14} /> All Live
+            </button>
+          )}
           <button
             className="btn-secondary"
             onClick={() => loadData(selectedCategory, searchQuery)}

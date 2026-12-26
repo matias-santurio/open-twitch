@@ -5,6 +5,7 @@ import {
   Clock,
   Compass,
   Download,
+  Gamepad2,
   Heart,
   Layers,
   LogIn,
@@ -23,12 +24,19 @@ import type {
   AppSettings,
   AppView,
   AuthAccount,
+  CategoryCard,
   FollowedChannelsResponse,
   ShieldStats,
+  StreamCard,
   UpdateInfo,
   WatchHistoryEntry,
 } from './types';
 import { formatViewers } from './utils/format';
+import {
+  collectExcludedLogins,
+  collectPreferredGames,
+  getPrimaryCategoryTag,
+} from './utils/recommendations';
 import { BrowseView } from './components/BrowseView';
 import { FollowingView } from './components/FollowingView';
 import { LoginModal } from './components/LoginModal';
@@ -76,12 +84,18 @@ export const App: React.FC = () => {
   const [followedLoading, setFollowedLoading] = useState(false);
   const [followedError, setFollowedError] = useState<string | null>(null);
   const [showOfflineFollowed, setShowOfflineFollowed] = useState(false);
+  const [recommendedChannels, setRecommendedChannels] = useState<StreamCard[]>([]);
+  const [recommendedCategories, setRecommendedCategories] = useState<CategoryCard[]>([]);
+  const [recsLoading, setRecsLoading] = useState(false);
+  const [recChannelsVisible, setRecChannelsVisible] = useState(6);
+  const [recCategoriesVisible, setRecCategoriesVisible] = useState(6);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const recsRequestIdRef = useRef(0);
 
   const checkForUpdates = useCallback(async (openIfAvailable = false) => {
     setCheckingUpdate(true);
@@ -139,6 +153,25 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const refreshRecommendations = useCallback(async (followedLiveList: StreamCard[]) => {
+    const reqId = ++recsRequestIdRef.current;
+    const preferredGames = collectPreferredGames(followedLiveList, 3);
+    const excludedLogins = collectExcludedLogins(followedLiveList);
+    setRecsLoading(true);
+    try {
+      const res = await api.getSidebarRecommendations(preferredGames, excludedLogins, 18, 18);
+      if (reqId !== recsRequestIdRef.current) return;
+      setRecommendedChannels(res.channels);
+      setRecommendedCategories(res.categories);
+    } catch {
+      // Ignore offline/preview errors
+    } finally {
+      if (reqId === recsRequestIdRef.current) {
+        setRecsLoading(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
     refreshPersisted().then((state) => {
       if (state?.account) refreshFollowed(true);
@@ -150,12 +183,26 @@ export const App: React.FC = () => {
   }, [refreshPersisted, refreshFollowed, refreshStats, checkForUpdates]);
 
   useEffect(() => {
+    const timer = window.setTimeout(() => {
+      refreshRecommendations(followed.live);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [followed.live, refreshRecommendations]);
+
+  useEffect(() => {
     const timer = window.setInterval(() => {
       refreshStats();
       if (account) refreshFollowed(true);
     }, 30_000);
     return () => window.clearInterval(timer);
   }, [account, refreshStats, refreshFollowed]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      refreshRecommendations(followed.live);
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [followed.live, refreshRecommendations]);
 
   useEffect(() => {
     if (!accountMenuOpen) return;
@@ -341,6 +388,19 @@ export const App: React.FC = () => {
     },
     [refreshFollowed],
   );
+
+  const openCategory = (categoryName: string) => {
+    const clean = categoryName.trim();
+    if (!clean) return;
+    if (view !== 'browse' || activeSearch || selectedCategory !== clean) {
+      pushCurrentHistory();
+    }
+    setSearchInput('');
+    setActiveSearch('');
+    setSelectedCategory(clean);
+    setView('browse');
+    closeMobileSidebar();
+  };
 
   const handleAddToMultistream = (login: string) => {
     const clean = login.trim().toLowerCase();
@@ -684,6 +744,172 @@ export const App: React.FC = () => {
                   </div>
                 )}
               </>
+            )}
+          </div>
+          {/* Recommended Live Channels Section */}
+          <div className="sidebar-section">
+            {!sidebarCollapsed && (
+              <div className="section-label">
+                <span>Recommended Channels</span>
+                <button
+                  className="btn-icon"
+                  style={{ width: 20, height: 20 }}
+                  onClick={() => refreshRecommendations(followed.live)}
+                  title="Refresh recommendations"
+                  disabled={recsLoading}
+                >
+                  <RefreshCw size={11} />
+                </button>
+              </div>
+            )}
+
+            {recommendedChannels.length === 0 && !sidebarCollapsed && (
+              <div style={{ padding: '6px 10px', fontSize: 12, color: 'var(--text-muted)' }}>
+                {recsLoading ? 'Loading live channels...' : 'No live channels right now.'}
+              </div>
+            )}
+
+            {(sidebarCollapsed
+              ? recommendedChannels.slice(0, 6)
+              : recommendedChannels.slice(0, recChannelsVisible)
+            ).map((ch) => (
+              <button
+                key={`rec-ch-${ch.login}`}
+                className="fav-item"
+                onClick={() => openChannel(ch.login)}
+                title={`${ch.displayName} — ${ch.gameName || 'Live'} (${formatViewers(ch.viewerCount)})`}
+              >
+                {ch.avatarUrl ? (
+                  <img
+                    src={ch.avatarUrl}
+                    alt={ch.displayName}
+                    className="fav-avatar"
+                    loading="lazy"
+                  />
+                ) : (
+                  <div className="fav-avatar avatar-fallback">
+                    {ch.displayName.slice(0, 1).toUpperCase()}
+                  </div>
+                )}
+                {!sidebarCollapsed && (
+                  <>
+                    <div className="fav-info">
+                      <div className="fav-name">{ch.displayName}</div>
+                      <div className="fav-game">{ch.gameName || 'Live'}</div>
+                    </div>
+                    <div className="fav-viewers">
+                      <span className="live-dot" />
+                      <span>{formatViewers(ch.viewerCount)}</span>
+                    </div>
+                  </>
+                )}
+              </button>
+            ))}
+
+            {!sidebarCollapsed && recommendedChannels.length > 6 && (
+              <div className="sidebar-more-row">
+                {recChannelsVisible < recommendedChannels.length && (
+                  <button
+                    className="sidebar-more-btn"
+                    onClick={() =>
+                      setRecChannelsVisible((n) =>
+                        Math.min(n + 6, recommendedChannels.length),
+                      )
+                    }
+                  >
+                    Show more
+                  </button>
+                )}
+                {recChannelsVisible > 6 && (
+                  <button
+                    className="sidebar-more-btn muted"
+                    onClick={() => setRecChannelsVisible(6)}
+                  >
+                    Show less
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Recommended Categories Section */}
+          <div className="sidebar-section">
+            {!sidebarCollapsed && (
+              <div className="section-label">
+                <span>Recommended Categories</span>
+              </div>
+            )}
+
+            {recommendedCategories.length === 0 && !sidebarCollapsed && (
+              <div style={{ padding: '6px 10px', fontSize: 12, color: 'var(--text-muted)' }}>
+                {recsLoading ? 'Loading categories...' : 'No categories available.'}
+              </div>
+            )}
+
+            {(sidebarCollapsed
+              ? recommendedCategories.slice(0, 6)
+              : recommendedCategories.slice(0, recCategoriesVisible)
+            ).map((cat) => {
+              const primaryTag = getPrimaryCategoryTag(cat);
+              const isSelected = view === 'browse' && selectedCategory === cat.name;
+              return (
+                <button
+                  key={`rec-cat-${cat.id || cat.name}`}
+                  className={`fav-item ${isSelected ? 'active' : ''}`}
+                  onClick={() => openCategory(cat.name)}
+                  title={`${cat.displayName}${primaryTag ? ` · ${primaryTag}` : ''} (${formatViewers(cat.viewersCount)})`}
+                >
+                  {cat.boxArtUrl ? (
+                    <img
+                      src={cat.boxArtUrl}
+                      alt={cat.displayName}
+                      className="sidebar-cat-art"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <div className="sidebar-cat-art sidebar-cat-art-fallback">
+                      <Gamepad2 size={14} />
+                    </div>
+                  )}
+                  {!sidebarCollapsed && (
+                    <>
+                      <div className="fav-info">
+                        <div className="fav-name">{cat.displayName}</div>
+                        <div className="fav-game">{primaryTag || 'Live'}</div>
+                      </div>
+                      <div className="fav-viewers">
+                        <span className="live-dot" />
+                        <span>{formatViewers(cat.viewersCount)}</span>
+                      </div>
+                    </>
+                  )}
+                </button>
+              );
+            })}
+
+            {!sidebarCollapsed && recommendedCategories.length > 6 && (
+              <div className="sidebar-more-row">
+                {recCategoriesVisible < recommendedCategories.length && (
+                  <button
+                    className="sidebar-more-btn"
+                    onClick={() =>
+                      setRecCategoriesVisible((n) =>
+                        Math.min(n + 6, recommendedCategories.length),
+                      )
+                    }
+                  >
+                    Show more
+                  </button>
+                )}
+                {recCategoriesVisible > 6 && (
+                  <button
+                    className="sidebar-more-btn muted"
+                    onClick={() => setRecCategoriesVisible(6)}
+                  >
+                    Show less
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </aside>

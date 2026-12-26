@@ -12,6 +12,7 @@ import type {
   PlaybackTarget,
   SearchResults,
   ShieldStats,
+  SidebarRecommendations,
   StreamCard,
   UpdateInfo,
   WatchHistoryEntry,
@@ -29,6 +30,19 @@ export const api = {
 
   getTopCategories: (limit = 20) =>
     invoke<CategoryCard[]>('get_top_categories', { limit }),
+
+  getSidebarRecommendations: (
+    preferredGames: string[] = [],
+    excludeLogins: string[] = [],
+    channelsLimit = 18,
+    categoriesLimit = 18,
+  ) =>
+    invoke<SidebarRecommendations>('get_sidebar_recommendations', {
+      preferredGames,
+      excludeLogins,
+      channelsLimit,
+      categoriesLimit,
+    }),
 
   searchChannels: (query: string) =>
     invoke<StreamCard[]>('search_channels', { query }),
