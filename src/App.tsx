@@ -44,6 +44,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoResumeVod: true,
 };
 
+interface NavEntry {
+  view: AppView;
+  watchTarget: ActiveWatchTarget | null;
+  searchQuery: string;
+  selectedCategory: string | null;
+}
+
 export const App: React.FC = () => {
   const [view, setView] = useState<AppView>('browse');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
@@ -51,8 +58,10 @@ export const App: React.FC = () => {
   );
   const [searchInput, setSearchInput] = useState('');
   const [activeSearch, setActiveSearch] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [watchTarget, setWatchTarget] = useState<ActiveWatchTarget | null>(null);
   const [multiChannels, setMultiChannels] = useState<string[]>([]);
+  const navStackRef = useRef<NavEntry[]>([]);
 
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [history, setHistory] = useState<WatchHistoryEntry[]>([]);
@@ -160,19 +169,140 @@ export const App: React.FC = () => {
     }
   };
 
+  const pushCurrentHistory = useCallback(() => {
+    const entry: NavEntry = {
+      view,
+      watchTarget,
+      searchQuery: activeSearch,
+      selectedCategory,
+    };
+    const stack = navStackRef.current;
+    const prev = stack[stack.length - 1];
+    const isSame =
+      prev &&
+      prev.view === entry.view &&
+      prev.searchQuery === entry.searchQuery &&
+      prev.selectedCategory === entry.selectedCategory &&
+      prev.watchTarget?.kind === entry.watchTarget?.kind &&
+      prev.watchTarget?.channelLogin === entry.watchTarget?.channelLogin &&
+      prev.watchTarget?.vodId === entry.watchTarget?.vodId;
+    if (!isSame) {
+      stack.push(entry);
+      if (stack.length > 40) stack.shift();
+    }
+  }, [view, watchTarget, activeSearch, selectedCategory]);
+
+  const navigateView = useCallback(
+    (nextView: AppView) => {
+      if (nextView !== view) {
+        pushCurrentHistory();
+        setView(nextView);
+      }
+      closeMobileSidebar();
+    },
+    [view, pushCurrentHistory],
+  );
+
   const openChannel = (login: string) => {
     const clean = login.trim().toLowerCase();
     if (!clean) return;
+    pushCurrentHistory();
     setWatchTarget({ kind: 'live', channelLogin: clean });
     setView('watch');
     closeMobileSidebar();
   };
 
   const openTarget = (target: ActiveWatchTarget) => {
+    pushCurrentHistory();
     setWatchTarget(target);
     setView('watch');
     closeMobileSidebar();
   };
+
+  const handleBack = useCallback((): boolean => {
+    // 1. Exit fullscreen video if active
+    if (
+      document.querySelector('.player-stage.is-fullscreen') ||
+      document.fullscreenElement
+    ) {
+      window.dispatchEvent(new CustomEvent('opentwitch:exit-fullscreen'));
+      return true;
+    }
+
+    // 2. Close login modal or account dropdown
+    if (loginModalOpen) {
+      setLoginModalOpen(false);
+      return true;
+    }
+    if (accountMenuOpen) {
+      setAccountMenuOpen(false);
+      return true;
+    }
+
+    // 3. Close mobile sidebar drawer if open
+    if (window.innerWidth <= 768 && !sidebarCollapsed) {
+      setSidebarCollapsed(true);
+      return true;
+    }
+
+    // 4. Pop previous page from in-app navigation stack
+    const prev = navStackRef.current.pop();
+    if (prev) {
+      setView(prev.view);
+      setWatchTarget(prev.watchTarget);
+      setSearchInput(prev.searchQuery);
+      setActiveSearch(prev.searchQuery);
+      setSelectedCategory(prev.selectedCategory);
+      return true;
+    }
+
+    // 5. Clear active search or category filter on Browse before exiting
+    if (view === 'browse' && activeSearch.trim()) {
+      setSearchInput('');
+      setActiveSearch('');
+      return true;
+    }
+    if (view === 'browse' && selectedCategory) {
+      setSelectedCategory(null);
+      return true;
+    }
+
+    // 6. Fallback to Browse if on any non-root view
+    if (view !== 'browse') {
+      setView('browse');
+      return true;
+    }
+
+    // At root Browse with nothing open — let OS handle back (exit app)
+    return false;
+  }, [loginModalOpen, accountMenuOpen, sidebarCollapsed, view, activeSearch, selectedCategory]);
+
+  const handleBackRef = useRef(handleBack);
+  handleBackRef.current = handleBack;
+
+  useEffect(() => {
+    const win = window as Window & { __openTwitchHandleBack?: () => boolean };
+    win.__openTwitchHandleBack = () => handleBackRef.current();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && e.key === 'ArrowLeft') {
+        if (handleBackRef.current()) e.preventDefault();
+      }
+    };
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        if (handleBackRef.current()) e.preventDefault();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      delete win.__openTwitchHandleBack;
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, []);
 
   const handleToggleFollow = useCallback(
     async (broadcasterId: string, follow: boolean) => {
@@ -189,13 +319,16 @@ export const App: React.FC = () => {
       if (prev.includes(clean) || prev.length >= 4) return prev;
       return [...prev, clean];
     });
-    setView('multistream');
+    navigateView('multistream');
   };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (view !== 'browse') {
+      pushCurrentHistory();
+      setView('browse');
+    }
     setActiveSearch(searchInput);
-    setView('browse');
   };
 
   return (
@@ -212,8 +345,12 @@ export const App: React.FC = () => {
           <button
             className="brand"
             onClick={() => {
+              if (view !== 'browse' || activeSearch || selectedCategory) {
+                pushCurrentHistory();
+              }
               setActiveSearch('');
               setSearchInput('');
+              setSelectedCategory(null);
               setView('browse');
             }}
           >
@@ -239,7 +376,7 @@ export const App: React.FC = () => {
         <div className="topbar-right">
           <button
             className="shield-pill"
-            onClick={() => setView('settings')}
+            onClick={() => navigateView('settings')}
             title="Local Rust HLS Proxy status"
           >
             <ShieldCheck size={14} />
@@ -278,7 +415,7 @@ export const App: React.FC = () => {
                     className="account-dropdown-item"
                     onClick={() => {
                       setAccountMenuOpen(false);
-                      setView('following');
+                      navigateView('following');
                     }}
                   >
                     <Heart size={14} /> Following ({followed.live.length} live)
@@ -326,10 +463,7 @@ export const App: React.FC = () => {
           <nav className="nav-section">
             <button
               className={`nav-btn ${view === 'browse' ? 'active' : ''}`}
-              onClick={() => {
-                setView('browse');
-                closeMobileSidebar();
-              }}
+              onClick={() => navigateView('browse')}
               title="Browse"
             >
               <Compass size={18} />
@@ -337,10 +471,7 @@ export const App: React.FC = () => {
             </button>
             <button
               className={`nav-btn ${view === 'following' ? 'active' : ''}`}
-              onClick={() => {
-                setView('following');
-                closeMobileSidebar();
-              }}
+              onClick={() => navigateView('following')}
               title="Following"
             >
               <Heart size={18} />
@@ -355,10 +486,7 @@ export const App: React.FC = () => {
             </button>
             <button
               className={`nav-btn ${view === 'multistream' ? 'active' : ''}`}
-              onClick={() => {
-                setView('multistream');
-                closeMobileSidebar();
-              }}
+              onClick={() => navigateView('multistream')}
               title="Multistream"
             >
               <Layers size={18} />
@@ -370,10 +498,7 @@ export const App: React.FC = () => {
             </button>
             <button
               className={`nav-btn ${view === 'history' ? 'active' : ''}`}
-              onClick={() => {
-                setView('history');
-                closeMobileSidebar();
-              }}
+              onClick={() => navigateView('history')}
               title="Watch History"
             >
               <Clock size={18} />
@@ -381,10 +506,7 @@ export const App: React.FC = () => {
             </button>
             <button
               className={`nav-btn ${view === 'settings' ? 'active' : ''}`}
-              onClick={() => {
-                setView('settings');
-                closeMobileSidebar();
-              }}
+              onClick={() => navigateView('settings')}
               title="Settings & Privacy"
             >
               <Settings size={18} />
@@ -529,10 +651,12 @@ export const App: React.FC = () => {
           {view === 'browse' && (
             <BrowseView
               searchQuery={activeSearch}
+              selectedCategory={selectedCategory}
+              onSelectCategory={setSelectedCategory}
               account={account}
               followedLive={followed.live}
               onOpenLogin={() => setLoginModalOpen(true)}
-              onViewAllFollowing={() => setView('following')}
+              onViewAllFollowing={() => navigateView('following')}
               onClearSearch={() => {
                 setSearchInput('');
                 setActiveSearch('');
@@ -562,7 +686,9 @@ export const App: React.FC = () => {
               account={account}
               followed={followed}
               shieldStats={shieldStats}
-              onBack={() => setView('browse')}
+              onBack={() => {
+                handleBack();
+              }}
               onToggleFollow={handleToggleFollow}
               onOpenLogin={() => setLoginModalOpen(true)}
               onSelectTarget={openTarget}

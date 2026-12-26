@@ -6,6 +6,8 @@ import { formatViewers } from '../utils/format';
 
 interface BrowseViewProps {
   searchQuery: string;
+  selectedCategory: string | null;
+  onSelectCategory: (category: string | null) => void;
   account: AuthAccount | null;
   followedLive: StreamCard[];
   onOpenLogin: () => void;
@@ -17,6 +19,8 @@ interface BrowseViewProps {
 
 export const BrowseView: React.FC<BrowseViewProps> = ({
   searchQuery,
+  selectedCategory,
+  onSelectCategory,
   account,
   followedLive,
   onViewAllFollowing,
@@ -26,7 +30,6 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
 }) => {
   const [streams, setStreams] = useState<StreamCard[]>([]);
   const [categories, setCategories] = useState<CategoryCard[]>([]);
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
 
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
   const [activeSearchCategory, setActiveSearchCategory] = useState<CategoryCard | null>(null);
@@ -247,7 +250,7 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
         <div className="category-strip">
           <button
             className={`category-chip ${selectedCategory === null ? 'active' : ''}`}
-            onClick={() => setSelectedCategory(null)}
+            onClick={() => onSelectCategory(null)}
             style={{ paddingLeft: 12 }}
           >
             <span style={{ fontWeight: 600 }}>All Live</span>
@@ -257,7 +260,7 @@ export const BrowseView: React.FC<BrowseViewProps> = ({
               key={cat.id}
               className={`category-chip ${selectedCategory === cat.name ? 'active' : ''}`}
               onClick={() =>
-                setSelectedCategory((prev) => (prev === cat.name ? null : cat.name))
+                onSelectCategory(selectedCategory === cat.name ? null : cat.name)
               }
             >
               {cat.boxArtUrl && <img src={cat.boxArtUrl} alt="" loading="lazy" />}

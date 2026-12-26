@@ -310,9 +310,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         setIsFullscreen(Boolean(document.fullscreenElement));
       }
     };
+    const onExternalExitFs = () => {
+      if (isFullscreenRef.current) {
+        void applyFullscreen(false);
+      }
+    };
     document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('opentwitch:exit-fullscreen', onExternalExitFs);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('opentwitch:exit-fullscreen', onExternalExitFs);
       if (isFullscreenRef.current) {
         const androidBridge = (
           window as Window & {
@@ -325,7 +332,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }
       }
     };
-  }, []);
+  }, [applyFullscreen]);
 
   const togglePlay = useCallback(() => {
     const v = videoRef.current;

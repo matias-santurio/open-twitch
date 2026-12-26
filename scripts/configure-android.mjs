@@ -149,12 +149,14 @@ import android.os.Bundle
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
 class MainActivity : TauriActivity() {
   private var isImmersive = false
+  private var appWebView: WebView? = null
 
   private inner class AndroidFullscreenBridge {
     @JavascriptInterface
@@ -184,10 +186,33 @@ class MainActivity : TauriActivity() {
       window.attributes.layoutInDisplayCutoutMode =
         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
     }
+
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        val wv = appWebView
+        if (wv == null) {
+          isEnabled = false
+          onBackPressedDispatcher.onBackPressed()
+          isEnabled = true
+          return
+        }
+        wv.evaluateJavascript(
+          "(function(){ try { return typeof window.__openTwitchHandleBack === 'function' ? Boolean(window.__openTwitchHandleBack()) : false; } catch (e) { return false; } })()"
+        ) { result ->
+          val handled = result?.trim() == "true"
+          if (!handled) {
+            isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
+            isEnabled = true
+          }
+        }
+      }
+    })
   }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    appWebView = webView
     webView.addJavascriptInterface(AndroidFullscreenBridge(), "OpenTwitchAndroid")
   }
 
